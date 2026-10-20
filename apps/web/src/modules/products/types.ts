@@ -28,6 +28,7 @@ export interface ProductFormData {
     inside_cached_saldo?: number | null;
     inside_cached_preco?: number | null;
     inside_cached_raw?: any | null;
+    data_ultima_entrada?: string | null;
 }
 
 export interface ProductSupplier {
@@ -70,6 +71,8 @@ export interface Product {
     inside_cached_saldo?: number | null;
     inside_cached_preco?: number | null;
     inside_cached_raw?: any | null;
+    data_ultima_entrada?: string | null;
+    correlated_product_id?: string | null;
     inside_stocks?: ProductInsideStock[];
 }
 
@@ -83,6 +86,7 @@ export interface ProductInsideStock {
     saldo: number;
     custo: number;
     preco: number;
+    data_ultima_entrada?: string | null;
     last_sync_at: string;
     raw_data?: any;
 }

@@ -235,6 +235,11 @@ const ProductList: React.FC = () => {
                                                 <div className="flex flex-col">
                                                     <span className="font-medium text-text-primary">{product.ncm_codigo || '-'}</span>
                                                     <span className="text-[10px] text-text-muted">CEST: {product.cest_codigo || 'N/A'}</span>
+                                                    {product.data_ultima_entrada && (
+                                                        <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-mono">
+                                                            Entrada: {new Date(product.data_ultima_entrada).toLocaleDateString('pt-BR')}
+                                                        </span>
+                                                    )}
                                                 </div>
                                             ) : product.tipo === 'SERVICO' ? (
                                                 <div className="flex flex-col">

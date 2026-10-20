@@ -2414,7 +2414,7 @@ class OpportunitiesReportService:
         # 1. Check if any Kit item inside opportunity has an explicit commercial_policy_id or policy
         from src.modules.opportunity_kits.models import OpportunityKit
         from src.modules.companies.models import CommercialPolicy
-        for item in list(opportunity.items) + list(opportunity.rental_items):
+        for item in opportunity.items:
             kit = getattr(item, 'opportunity_kit', None)
             kit_id = getattr(item, 'opportunity_kit_id', None)
             if not kit and kit_id:
@@ -2451,7 +2451,7 @@ class OpportunitiesReportService:
                 act_desp = float(opportunity.perc_despesa_operacional or 0)
                 
                 # Check items/kits - kit values ALWAYS take priority over opportunity defaults
-                for item in list(opportunity.items) + list(opportunity.rental_items):
+                for item in opportunity.items:
                     kit = getattr(item, 'opportunity_kit', None)
                     kit_id = getattr(item, 'opportunity_kit_id', None)
                     if not kit and kit_id:
@@ -3314,6 +3314,7 @@ class OpportunitiesReportService:
         desp_adm_instalacao_total = 0.0
         frete_instalacao_total = 0.0
         desp_adm_mensal_total = 0.0
+        desp_adm_total = 0.0
 
         # Detailed item metrics for totals row
         total_aquisicao_calc = 0.0
@@ -3498,11 +3499,12 @@ class OpportunitiesReportService:
                 frete_total = frete_val * qty
                 frete_instalacao_total += frete_total
                 
-                if kit_desp_adm_val is not None:
+                if kit_desp_adm_val is not None and kit_desp_adm_val > 0:
                     desp_adm_inst = kit_desp_adm_val * qty
                 else:
                     desp_adm_inst = instalacao_item * perc_desp_adm
                 desp_adm_instalacao_total += desp_adm_inst
+                desp_adm_total += desp_adm_inst
                 
                 faturamento_total_rental += instalacao_item
                 impostos_totais += impostos_mensal_item
@@ -3517,11 +3519,14 @@ class OpportunitiesReportService:
                 impostos_instalacao_total += imposto_inst_item
                 investimento_instalacao += vlr_inst_cost
                 
-                if kit_desp_adm_val is not None:
-                    desp_adm_mensal = kit_desp_adm_val * qty
+                if kit_desp_adm_val is not None and kit_desp_adm_val > 0:
+                    desp_adm_item_total = kit_desp_adm_val * qty
+                    desp_adm_mensal = desp_adm_item_total / float(prazo_contrato or 1)
                 else:
                     desp_adm_mensal = fat_mensal_total_item * perc_desp_adm
+                    desp_adm_item_total = desp_adm_mensal * float(prazo_contrato or 1)
                 desp_adm_mensal_total += desp_adm_mensal
+                desp_adm_total += desp_adm_item_total
                 
                 faturamento_total_rental += (fat_mensal_total_item * prazo_item) + instalacao_item
                 impostos_totais += impostos_mensal_item * prazo_item
@@ -3820,16 +3825,6 @@ class OpportunitiesReportService:
         
         diretor_comissao = comissao_inst_calc + (comissao_mensal_calc * prazo_fat)
 
-        # Centralized Financial Metrics from get_opportunity_dre for 100% consistency across UI and Reports
-        from src.modules.sales_budgets.service import get_opportunity_dre
-        dre_financials = get_opportunity_dre(db, current_user.tenant_id, opportunity_id, opportunity.company_id)
-        
-        receita_contratada = float(dre_financials["entradas"]["total_entradas"])
-        investimento_total = float(dre_financials["header"]["investimento_total"])
-        custo_total_projeto = float(dre_financials["saidas"]["total_saidas"])
-        lucro_contrato = float(dre_financials["resultado"]["resultado_liquido"])
-        margem_liquida_val = float(dre_financials["resultado"]["margem_liquida"])
-
         # Real Total Initial Investment (Capex) summing all components:
         investimento_total_capex = (
             total_aquisicao_calc +
@@ -3841,12 +3836,26 @@ class OpportunitiesReportService:
             frete_instalacao_total
         )
         saldo_capex_amortizar = max(0.0, investimento_total_capex - total_instalacao)
-        retorno_mensal_liquido = (lucro_contrato / prazo_contrato) if prazo_contrato > 0 else 0.0
+
+        # Scoped Rental Financial Metrics (isolated strictly to rental scope, consistent with UI)
+        receita_contratada = faturamento_total_rental
+        custo_total_projeto = (
+            investimento_total_capex +
+            impostos_totais +
+            custo_op_total +
+            desp_adm_total
+        )
+        lucro_contrato = receita_contratada - custo_total_projeto
+        margem_liquida_val = (lucro_contrato / receita_contratada * 100.0) if receita_contratada > 0 else 0.0
+
+        # Monthly return for Payback: Monthly revenue minus monthly taxes, operational and admin expenses
+        # Matching SalesBudgetForm.tsx: divisorBase = faturamentoMensal - impostosMensal - opMes - despAdmMensalTotal
+        retorno_mensal_liquido = max(0.0, locacao_mensal - impostos_mensal_total - custo_op_mensal_total - desp_adm_mensal_total)
         if retorno_mensal_liquido > 0:
             payback_calc = round(saldo_capex_amortizar / retorno_mensal_liquido, 1)
             payback_meses_str = f"{payback_calc:.1f} meses"
         else:
-            payback_meses_str = dre_financials["resultado"]["payback_meses_str"]
+            payback_meses_str = "N/A"
         prazo_instalacao_cashflow = opportunity.prazo_instalacao_meses or (1 if any(item.is_kit_instalacao for item in opportunity.rental_items) else 0)
 
         # Determine tax rates based on the first item
@@ -4038,7 +4047,7 @@ class OpportunitiesReportService:
 
         kpis = {
             "receita_contratada": format_currency(receita_contratada),
-            "investimento_total": format_currency(custo_total_projeto),
+            "investimento_total": format_currency(investimento_total_capex),
             "investimento_capex": format_currency(investimento_total_capex),
             "investimento_capex_grid": format_currency(investimento_total_capex),
             "total_despesa_operacional_val": total_despesa_operacional,
@@ -4074,6 +4083,8 @@ class OpportunitiesReportService:
             "frete_instalacao_val": frete_instalacao_total,
             "desp_adm_mensal_str": format_currency(desp_adm_mensal_total),
             "desp_adm_mensal_val": desp_adm_mensal_total,
+            "desp_adm_total_str": format_currency(desp_adm_total),
+            "desp_adm_total_val": desp_adm_total,
             "total_fornecedores_produtos": format_currency(total_fornecedores_produtos),
             "total_fornecedores_impostos": format_currency(total_fornecedores_impostos),
             "custo_total_aquisicao_bruto": format_currency(total_aquisicao_sem_comissao - total_st_difal),

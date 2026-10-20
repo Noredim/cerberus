@@ -84,7 +84,8 @@ const ProductForm: React.FC = () => {
         vlr_referencia_uso_consumo: null,
         data_atualizacao_revenda: null,
         data_atualizacao_uso_consumo: null,
-        origem_valor_uso_consumo: null
+        origem_valor_uso_consumo: null,
+        data_ultima_entrada: null,
     });
 
     const [sku, setSku] = useState<string>('');
@@ -142,6 +143,7 @@ const ProductForm: React.FC = () => {
                         inside_cached_saldo: product.inside_cached_saldo,
                         inside_cached_preco: product.inside_cached_preco,
                         inside_cached_raw: product.inside_cached_raw,
+                        data_ultima_entrada: product.data_ultima_entrada,
                     });
                     setSku(product.codigo);
 
@@ -698,6 +700,17 @@ const ProductForm: React.FC = () => {
                                                     placeholder="Código CEST"
                                                 />
                                             </div>
+                                            {formData.data_ultima_entrada && (
+                                                <div className="space-y-1.5">
+                                                    <label className="text-xs font-bold text-text-muted uppercase tracking-wider">Data Última Entrada (ERP)</label>
+                                                    <input
+                                                        type="text"
+                                                        readOnly
+                                                        value={new Date(formData.data_ultima_entrada).toLocaleDateString('pt-BR')}
+                                                        className="w-full bg-bg-deep border border-border-subtle rounded-md py-2.5 px-4 h-11 text-sm font-mono font-bold text-emerald-600 dark:text-emerald-400 outline-none cursor-default"
+                                                    />
+                                                </div>
+                                            )}
                                         </>
                                     ) : (
                                         <div className="space-y-1.5 lg:col-span-3">
@@ -933,6 +946,8 @@ const ProductForm: React.FC = () => {
                                     setFormData(prev => ({
                                         ...prev,
                                         codigo_service: res.codigo_service ?? prev.codigo_service,
+                                        ncm_codigo: res.ncm || prev.ncm_codigo,
+                                        data_ultima_entrada: res.data_ultima_entrada ?? prev.data_ultima_entrada,
                                         inside_cached_raw: res.raw ?? prev.inside_cached_raw,
                                         inside_last_sync_at: res.inside_last_sync_at ?? prev.inside_last_sync_at,
                                         inside_cached_custo: res.custo ?? prev.inside_cached_custo,

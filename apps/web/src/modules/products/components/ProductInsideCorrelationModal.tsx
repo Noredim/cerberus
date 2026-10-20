@@ -572,6 +572,11 @@ export const ProductInsideCorrelationModal: React.FC<CorrelationModalProps> = ({
                                                         <span className="font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-bg-deep text-text-muted border border-border-subtle shrink-0">
                                                             ERP #{item.inside?.codProduto}
                                                         </span>
+                                                        {item.inside?.ncm && (
+                                                            <span className="font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 border border-cyan-500/20 shrink-0">
+                                                                NCM: {item.inside.ncm}
+                                                            </span>
+                                                        )}
                                                         {item.inside?.marca && (
                                                             <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20 shrink-0">
                                                                 {item.inside.marca}
@@ -595,6 +600,11 @@ export const ProductInsideCorrelationModal: React.FC<CorrelationModalProps> = ({
                                                         <span className="bg-surface px-2 py-0.5 rounded border border-border-subtle">
                                                             Tabela: <b className="font-mono text-text-primary">{formatCurrency(item.inside?.preco)}</b>
                                                         </span>
+                                                        {item.inside?.dataUltimaEntrada && (
+                                                            <span className="bg-surface px-2 py-0.5 rounded border border-border-subtle">
+                                                                Última Entrada: <b className="font-mono text-text-primary">{new Date(item.inside.dataUltimaEntrada).toLocaleDateString('pt-BR')}</b>
+                                                            </span>
+                                                        )}
                                                     </div>
                                                 </div>
                                             </div>
@@ -651,6 +661,16 @@ export const ProductInsideCorrelationModal: React.FC<CorrelationModalProps> = ({
                                                             {item.suggested_product.part_number && (
                                                                 <span className="bg-bg-deep px-1.5 py-0.5 rounded border border-border-subtle font-mono">
                                                                     PN: {item.suggested_product.part_number}
+                                                                </span>
+                                                            )}
+                                                            {item.suggested_product.ncm_codigo && (
+                                                                <span className="bg-bg-deep px-1.5 py-0.5 rounded border border-border-subtle font-mono">
+                                                                    NCM: {item.suggested_product.ncm_codigo}
+                                                                </span>
+                                                            )}
+                                                            {item.suggested_product.data_ultima_entrada && (
+                                                                <span className="bg-bg-deep px-1.5 py-0.5 rounded border border-border-subtle font-mono">
+                                                                    Entrada: {new Date(item.suggested_product.data_ultima_entrada).toLocaleDateString('pt-BR')}
                                                                 </span>
                                                             )}
                                                         </div>

@@ -91,4 +91,5 @@ apps/api/uploads/*
 # --- Temporary / Backup Files --------------------------------------------------
 backups/
 *.sql.gz
+*.sql
 *.pdf

@@ -127,6 +127,8 @@ class ProductOut(ProductBase):
     inside_cached_saldo: Optional[float] = None
     inside_cached_preco: Optional[float] = None
     inside_cached_raw: Optional[Dict[str, Any]] = None
+    data_ultima_entrada: Optional[datetime] = None
+    correlated_product_id: Optional[UUID] = None
     
     inside_stocks: List["ProductInsideStockOut"] = []
     tax_benefits: List[TaxBenefitOut] = []
@@ -145,6 +147,7 @@ class ProductInsideStockOut(BaseModel):
     saldo: float = 0.0
     custo: float = 0.0
     preco: float = 0.0
+    data_ultima_entrada: Optional[datetime] = None
     last_sync_at: datetime
     raw_data: Optional[Dict[str, Any]] = None
 

@@ -1418,7 +1418,13 @@ def update_header(db: Session, tenant_id: str, budget_id: str, data: SalesBudget
     if data.usar_produtos_gerais is not None:
         budget.usar_produtos_gerais = data.usar_produtos_gerais
     if data.proposal_custom_groupings is not None:
-        budget.proposal_custom_groupings = [g.model_dump() if hasattr(g, 'model_dump') else (g.dict() if hasattr(g, 'dict') else g) for g in data.proposal_custom_groupings]
+        raw_g = data.proposal_custom_groupings
+        groupings = [g.model_dump() if hasattr(g, 'model_dump') else (g.dict() if hasattr(g, 'dict') else g) for g in raw_g]
+        # Preserva a flag de venda express caso já existente nos agrupamentos do orçamento
+        is_express_present = any(isinstance(g, dict) and g.get("is_express") for g in (budget.proposal_custom_groupings or []))
+        if is_express_present and not any(isinstance(g, dict) and g.get("is_express") for g in groupings):
+            groupings.append({"is_express": True, "tipo": "EXPRESS_SALE"})
+        budget.proposal_custom_groupings = groupings
         
     recalculate_budget_total(db, budget)
     
@@ -1741,6 +1747,19 @@ def duplicate_budget(db: Session, tenant_id: str, budget_id: str, user_id: Optio
         )
         db.add(new_ri)
 
+    if original.proposal_custom_groupings:
+        raw_groupings = list(original.proposal_custom_groupings)
+        copied_groupings = []
+        for g in raw_groupings:
+            if isinstance(g, dict):
+                g_copy = dict(g)
+                if "kit_ids" in g_copy and isinstance(g_copy["kit_ids"], list):
+                    g_copy["kit_ids"] = [kit_id_map.get(k_id, k_id) for k_id in g_copy["kit_ids"]]
+                copied_groupings.append(g_copy)
+            else:
+                copied_groupings.append(g)
+        new_budget.proposal_custom_groupings = copied_groupings
+
     db.commit()
     db.refresh(new_budget)
     return new_budget
@@ -1796,24 +1815,23 @@ def list_budgets(
     if sales_team_id:
         query = query.filter(SalesBudget.sales_team_id == sales_team_id)
 
-    if express_only:
-        from sqlalchemy import cast, String
-        from src.modules.companies.models import SalesTeam
-        express_teams = db.query(SalesTeam).filter(
-            SalesTeam.company_id == company_id,
-            SalesTeam.permite_venda_express == True
-        ).all()
-        express_team_prefixes = [f"{t.nomenclatura_orcamento}-%" for t in express_teams if t.nomenclatura_orcamento]
-
+    if express_only is not None:
+        from sqlalchemy import cast, String, not_
         express_filter_conditions = [
             cast(SalesBudget.proposal_custom_groupings, String).ilike('%"is_express": true%'),
             cast(SalesBudget.proposal_custom_groupings, String).ilike('%"is_express":true%'),
             cast(SalesBudget.proposal_custom_groupings, String).ilike('%"tipo": "EXPRESS_SALE"%'),
+            cast(SalesBudget.proposal_custom_groupings, String).ilike('%is_express%'),
         ]
-        for prefix in express_team_prefixes:
-            express_filter_conditions.append(SalesBudget.numero_orcamento.ilike(prefix))
-
-        query = query.filter(or_(*express_filter_conditions))
+        if express_only is True:
+            query = query.filter(or_(*express_filter_conditions))
+        elif express_only is False:
+            query = query.filter(
+                or_(
+                    SalesBudget.proposal_custom_groupings.is_(None),
+                    not_(or_(*express_filter_conditions))
+                )
+            )
         
     if q:
         search_term = f"%{q}%"
@@ -1872,18 +1890,16 @@ def calculate_product_cost_composition(db: Session, product_id: str, tenant_id: 
 
     # Inside ERP Priority Cost: If product is integrated and has Inside cost, use it as default
     # and bypass entry ST/DIFAL calculations (already considered final acquisition cost).
-    custo_inside = None
-    if hasattr(product, "inside_stocks") and product.inside_stocks:
-        stocks_by_emp = {str(s.empresa_erp): s for s in product.inside_stocks if s.custo and float(s.custo) > 0}
-        if "2" in stocks_by_emp:
-            custo_inside = float(stocks_by_emp["2"].custo)
-        elif "1" in stocks_by_emp:
-            custo_inside = float(stocks_by_emp["1"].custo)
-        elif len(product.inside_stocks) > 0 and product.inside_stocks[0].custo:
-            custo_inside = float(product.inside_stocks[0].custo)
+    from src.modules.products.service import resolve_product_stock_and_cost
+    sales_team_id_to_use = None
+    if sales_budget_id:
+        from src.modules.sales_budgets.models import SalesBudget
+        b = db.query(SalesBudget.sales_team_id).filter(SalesBudget.id == sales_budget_id).first()
+        if b and b[0]:
+            sales_team_id_to_use = b[0]
 
-    if not custo_inside and product.codigo_service and product.inside_cached_custo and float(product.inside_cached_custo) > 0:
-        custo_inside = float(product.inside_cached_custo)
+    pos = resolve_product_stock_and_cost(product, sales_team_id=sales_team_id_to_use, db=db)
+    custo_inside = pos["cost"] if (pos["is_erp"] and pos["cost"] > 0) else None
 
     if custo_inside is not None and custo_inside > 0:
         uso_consumo = tipo.upper() == "USO_CONSUMO"

@@ -1,6 +1,6 @@
 from uuid import UUID
 from datetime import datetime, timezone
-from typing import Optional, Any
+from typing import Optional, Any, List
 from decimal import Decimal
 from sqlalchemy.orm import Session
 from fastapi import HTTPException
@@ -49,17 +49,17 @@ class OpportunityKitService:
                     "uf_destino": "",
                     "custo_unit_final": Decimal("0.0"),
                 }
-            # Prioridade de custo ERP multi-empresa
-            inside_cost = None
-            if hasattr(product, "inside_stocks") and product.inside_stocks:
-                stocks_by_emp = {str(s.empresa_erp): s for s in product.inside_stocks if s.custo and float(s.custo) > 0}
-                if "2" in stocks_by_emp:
-                    inside_cost = stocks_by_emp["2"].custo
-                elif "1" in stocks_by_emp:
-                    inside_cost = stocks_by_emp["1"].custo
+            # Prioridade de custo ERP multi-empresa com regra em cascata
+            from src.modules.products.service import resolve_product_stock_and_cost
+            sales_team_id_to_use = None
+            if sales_budget_id:
+                from src.modules.sales_budgets.models import SalesBudget
+                b = self.db.query(SalesBudget.sales_team_id).filter(SalesBudget.id == sales_budget_id).first()
+                if b and b[0]:
+                    sales_team_id_to_use = b[0]
 
-            if not inside_cost and product.codigo_service and product.inside_cached_custo and float(product.inside_cached_custo) > 0:
-                inside_cost = product.inside_cached_custo
+            pos = resolve_product_stock_and_cost(product, sales_team_id=sales_team_id_to_use, db=self.db)
+            inside_cost = pos["cost"] if (pos["is_erp"] and pos["cost"] > 0) else None
 
             if inside_cost and float(inside_cost) > 0:
                 custo_base = inside_cost
@@ -160,6 +160,9 @@ class OpportunityKitService:
         elif kit.licitacao_id:
             licitacao = self.db.query(Licitacao).filter(Licitacao.id == kit.licitacao_id).first()
             company_id = str(licitacao.company_id) if licitacao else None
+
+        if not company_id and kit.company_id:
+            company_id = str(kit.company_id)
 
         # Resolve active policy early
         policy_id = override_policy_id or kit.commercial_policy_id or (sales_budget.commercial_policy_id if sales_budget else None)
@@ -2240,4 +2243,362 @@ class OpportunityKitService:
                 LicitacaoService.recalculate_licitacao(self.db, tenant_id, licitacao_id)
             except Exception:
                 pass
+
+    def audit_kits_erp_correlation(
+        self,
+        tenant_id: str,
+        company_id: str,
+        stelseg_team_id: Optional[str] = None
+    ) -> dict:
+        from src.modules.opportunity_kits.models import OpportunityKit, OpportunityKitItem, OpportunityKitSalesTeam
+        from src.modules.products.models import Product, ProductInsideStock
+        from src.modules.companies.models import SalesTeam
+        from sqlalchemy.orm import joinedload
+        from sqlalchemy import or_, and_, exists
+
+        if not stelseg_team_id:
+            stelseg_team = self.db.query(SalesTeam).filter(
+                SalesTeam.company_id == company_id,
+                SalesTeam.nome.ilike("%stelseg%"),
+                SalesTeam.ativo == True
+            ).first()
+            if stelseg_team:
+                stelseg_team_id = str(stelseg_team.id)
+
+        kits = self.db.query(OpportunityKit).options(
+            joinedload(OpportunityKit.items).joinedload(OpportunityKitItem.product).joinedload(Product.inside_stocks),
+            joinedload(OpportunityKit.sales_teams).joinedload(OpportunityKitSalesTeam.sales_team)
+        ).filter(
+            OpportunityKit.tenant_id == tenant_id,
+            OpportunityKit.company_id == company_id,
+            OpportunityKit.sales_budget_id.is_(None),
+            OpportunityKit.sales_proposal_id.is_(None),
+            OpportunityKit.licitacao_id.is_(None)
+        ).order_by(OpportunityKit.nome_kit.asc()).all()
+
+        erp_products = self.db.query(Product).options(
+            joinedload(Product.inside_stocks)
+        ).filter(
+            Product.tenant_id == tenant_id,
+            Product.company_id == company_id,
+            or_(
+                exists().where(ProductInsideStock.product_id == Product.id),
+                Product.codigo_service.isnot(None)
+            )
+        ).all()
+
+        unlinked_product_ids = set()
+        audited_kits = []
+        kits_100_percent_erp = 0
+        kits_with_unlinked = 0
+        stelseg_linked_count = 0
+
+        for kit in kits:
+            kit_items_out = []
+            correlated_count = 0
+            unlinked_count = 0
+
+            is_linked_to_stelseg = any(
+                str(st.sales_team_id) == str(stelseg_team_id) for st in (kit.sales_teams or [])
+            ) if stelseg_team_id else False
+
+            if is_linked_to_stelseg:
+                stelseg_linked_count += 1
+
+            for it in (kit.items or []):
+                prod = it.product
+                is_correlated = False
+                emp2_saldo = None
+                emp2_custo = None
+                emp1_saldo = None
+                emp1_custo = None
+                sug_prod_id = None
+                sug_prod_cod = None
+                sug_prod_nome = None
+                sug_prod_saldo = None
+                sug_prod_custo = None
+
+                if it.tipo_item == "SERVICO_PROPRIO":
+                    is_correlated = True
+                    correlated_count += 1
+                elif prod:
+                    inside_stocks = list(getattr(prod, "inside_stocks", []) or [])
+                    corr_prod = getattr(prod, "correlated_product", None)
+                    if not corr_prod and getattr(prod, "correlated_product_id", None):
+                        corr_prod = self.db.query(Product).filter(Product.id == prod.correlated_product_id).first()
+
+                    if corr_prod:
+                        for cs in (getattr(corr_prod, "inside_stocks", []) or []):
+                            if not any(str(getattr(s, "empresa_erp", "")) == str(getattr(cs, "empresa_erp", "")) for s in inside_stocks):
+                                inside_stocks.append(cs)
+
+                    s2 = next((s for s in inside_stocks if str(s.empresa_erp) == "2"), None)
+                    s1 = next((s for s in inside_stocks if str(s.empresa_erp) == "1"), None)
+
+                    if s2:
+                        emp2_saldo = float(s2.saldo or 0)
+                        emp2_custo = float(s2.custo or 0)
+                    if s1:
+                        emp1_saldo = float(s1.saldo or 0)
+                        emp1_custo = float(s1.custo or 0)
+
+                    if s2 or s1 or (prod.codigo_service is not None):
+                        is_correlated = True
+                        correlated_count += 1
+                    else:
+                        is_correlated = False
+                        unlinked_count += 1
+                        unlinked_product_ids.add(str(prod.id))
+
+                        prod_nome_norm = (prod.nome or "").upper()
+                        best_match = None
+                        best_score = 0
+                        for ep in erp_products:
+                            ep_nome_norm = (ep.nome or "").upper()
+                            if ep.codigo and ep.codigo.upper() == prod.codigo.upper():
+                                best_match = ep
+                                break
+                            words_orig = set(w for w in prod_nome_norm.split() if len(w) > 3)
+                            words_target = set(w for w in ep_nome_norm.split() if len(w) > 3)
+                            if words_orig and words_target:
+                                common = words_orig.intersection(words_target)
+                                score = len(common) / len(words_orig)
+                                if score > best_score and score >= 0.4:
+                                    best_score = score
+                                    best_match = ep
+
+                        if best_match:
+                            sug_prod_id = best_match.id
+                            sug_prod_cod = best_match.codigo
+                            sug_prod_nome = best_match.nome
+                            b_s2 = next((s for s in getattr(best_match, "inside_stocks", []) if str(s.empresa_erp) == "2"), None)
+                            b_s1 = next((s for s in getattr(best_match, "inside_stocks", []) if str(s.empresa_erp) == "1"), None)
+                            if b_s2 and b_s2.saldo and float(b_s2.saldo) > 0:
+                                sug_prod_saldo = float(b_s2.saldo)
+                                sug_prod_custo = float(b_s2.custo or 0)
+                            elif b_s1:
+                                sug_prod_saldo = float(b_s1.saldo or 0)
+                                sug_prod_custo = float(b_s1.custo or 0)
+                else:
+                    is_correlated = False
+                    unlinked_count += 1
+
+                kit_items_out.append({
+                    "item_id": it.id,
+                    "tipo_item": it.tipo_item,
+                    "product_id": it.product_id,
+                    "own_service_id": it.own_service_id,
+                    "descricao_item": it.descricao_item,
+                    "quantidade_no_kit": float(it.quantidade_no_kit or 1),
+                    "product_codigo": prod.codigo if prod else None,
+                    "product_nome": prod.nome if prod else None,
+                    "is_erp_correlated": is_correlated,
+                    "empresa_2_saldo": emp2_saldo,
+                    "empresa_2_custo": emp2_custo,
+                    "empresa_1_saldo": emp1_saldo,
+                    "empresa_1_custo": emp1_custo,
+                    "suggested_product_id": sug_prod_id,
+                    "suggested_product_codigo": sug_prod_cod,
+                    "suggested_product_nome": sug_prod_nome,
+                    "suggested_product_saldo": sug_prod_saldo,
+                    "suggested_product_custo": sug_prod_custo,
+                    "correlated_product_id": corr_prod.id if corr_prod else None,
+                    "correlated_product_codigo": corr_prod.codigo if corr_prod else None,
+                    "correlated_product_nome": corr_prod.nome if corr_prod else None
+                })
+
+            total_items = len(kit_items_out)
+            is_100_percent = (total_items > 0 and unlinked_count == 0)
+            if is_100_percent:
+                kits_100_percent_erp += 1
+            else:
+                kits_with_unlinked += 1
+
+            teams_out = []
+            for st in (kit.sales_teams or []):
+                teams_out.append({
+                    "id": st.id,
+                    "sales_team_id": st.sales_team_id,
+                    "nome_equipe": st.nome_equipe
+                })
+
+            audited_kits.append({
+                "id": kit.id,
+                "nome_kit": kit.nome_kit,
+                "tipo_contrato": kit.tipo_contrato,
+                "tipo_precificacao": getattr(kit, "tipo_precificacao", "DINAMICO_CUSTO"),
+                "is_100_percent_erp": is_100_percent,
+                "total_items": total_items,
+                "correlated_items_count": correlated_count,
+                "unlinked_items_count": unlinked_count,
+                "is_linked_to_stelseg": is_linked_to_stelseg,
+                "sales_teams": teams_out,
+                "custo_total": float(kit.custo_total or 0),
+                "venda_total": float(kit.venda_total or 0),
+                "margem_geral": float(kit.margem_geral or 0),
+                "items": kit_items_out
+            })
+
+        return {
+            "total_kits": len(kits),
+            "kits_100_percent_erp": kits_100_percent_erp,
+            "kits_with_unlinked_items": kits_with_unlinked,
+            "stelseg_linked_kits": stelseg_linked_count,
+            "unlinked_products_distinct_count": len(unlinked_product_ids),
+            "kits": audited_kits
+        }
+
+    def replace_product_in_kits(
+        self,
+        tenant_id: str,
+        company_id: str,
+        source_product_id: str,
+        target_product_id: Optional[str] = None,
+        target_stelmat_product_id: Optional[str] = None,
+        link_catalog_correlation: bool = True,
+        kit_ids: Optional[List[str]] = None,
+        update_item_description: bool = False,
+        link_to_stelseg: bool = True,
+        current_user: Optional[Any] = None
+    ) -> dict:
+        from src.modules.opportunity_kits.models import OpportunityKit, OpportunityKitItem, OpportunityKitSalesTeam
+        from src.modules.products.models import Product
+        from src.modules.companies.models import SalesTeam
+        from uuid import UUID
+
+        if not target_product_id and not target_stelmat_product_id:
+            raise ValueError("Ao menos um produto de destino (Stelseg ou Stelmat) deve ser informado.")
+
+        stelseg_prod = None
+        stelmat_prod = None
+
+        if target_product_id:
+            stelseg_prod = self.db.query(Product).filter(
+                Product.id == target_product_id,
+                Product.tenant_id == tenant_id
+            ).first()
+
+        if target_stelmat_product_id:
+            stelmat_prod = self.db.query(Product).filter(
+                Product.id == target_stelmat_product_id,
+                Product.tenant_id == tenant_id
+            ).first()
+
+        # Vincula o De-Para bidirecional no catálogo geral
+        if stelseg_prod and stelmat_prod and link_catalog_correlation:
+            stelseg_prod.correlated_product_id = stelmat_prod.id
+            stelmat_prod.correlated_product_id = stelseg_prod.id
+            self.db.flush()
+
+        # Produto principal a ser atribuído aos itens dos kits:
+        # Prioriza o produto Stelseg (Empresa 02), ou o produto Stelmat (Empresa 01)
+        chosen_target = stelseg_prod or stelmat_prod
+        if not chosen_target:
+            raise ValueError("Produto de destino não encontrado no catálogo.")
+
+        stelseg_team = None
+        if link_to_stelseg:
+            stelseg_team = self.db.query(SalesTeam).filter(
+                SalesTeam.company_id == company_id,
+                SalesTeam.nome.ilike("%stelseg%"),
+                SalesTeam.ativo == True
+            ).first()
+
+        # Altera estritamente kits do catálogo (preserva orçamentos/propostas históricas)
+        query = self.db.query(OpportunityKit).filter(
+            OpportunityKit.tenant_id == tenant_id,
+            OpportunityKit.company_id == company_id,
+            OpportunityKit.sales_budget_id.is_(None),
+            OpportunityKit.sales_proposal_id.is_(None),
+            OpportunityKit.licitacao_id.is_(None),
+            OpportunityKit.items.any(OpportunityKitItem.product_id == source_product_id)
+        )
+        if kit_ids:
+            query = query.filter(OpportunityKit.id.in_([UUID(str(k)) for k in kit_ids]))
+
+        affected_kits = query.all()
+        updated_kit_ids = []
+
+        for kit in affected_kits:
+            for it in kit.items:
+                if str(it.product_id) == str(source_product_id):
+                    it.product_id = chosen_target.id
+                    if update_item_description and chosen_target.nome:
+                        it.descricao_item = chosen_target.nome
+
+            if stelseg_team:
+                already_linked = any(
+                    st.sales_team_id == stelseg_team.id for st in (kit.sales_teams or [])
+                )
+                if not already_linked:
+                    self.db.add(OpportunityKitSalesTeam(
+                        opportunity_kit_id=kit.id,
+                        sales_team_id=stelseg_team.id
+                    ))
+
+            self.db.flush()
+            self.db.refresh(kit)
+
+            fin = self.calculate_financials(kit, tenant_id)
+            kit.comissionamento_detalhado = fin.get("comissionamento_detalhado")
+            self._populate_kit_financial_columns(kit, fin)
+            updated_kit_ids.append(str(kit.id))
+
+        self.db.commit()
+        return {
+            "success": True,
+            "total_updated_kits": len(updated_kit_ids),
+            "updated_kit_ids": updated_kit_ids,
+            "target_product_name": chosen_target.nome,
+            "stelseg_product_name": stelseg_prod.nome if stelseg_prod else None,
+            "stelmat_product_name": stelmat_prod.nome if stelmat_prod else None,
+            "is_catalog_correlated": bool(stelseg_prod and stelmat_prod)
+        }
+
+    def batch_link_kits_to_team(
+        self,
+        tenant_id: str,
+        company_id: str,
+        kit_ids: List[str],
+        sales_team_id: str
+    ) -> dict:
+        from src.modules.opportunity_kits.models import OpportunityKit, OpportunityKitSalesTeam
+        from src.modules.companies.models import SalesTeam
+        from uuid import UUID
+
+        team = self.db.query(SalesTeam).filter(
+            SalesTeam.id == sales_team_id,
+            SalesTeam.company_id == company_id
+        ).first()
+        if not team:
+            raise ValueError("Equipe de vendas não encontrada.")
+
+        linked_count = 0
+        for kid in kit_ids:
+            kit = self.db.query(OpportunityKit).filter(
+                OpportunityKit.id == kid,
+                OpportunityKit.company_id == company_id,
+                OpportunityKit.sales_budget_id.is_(None)
+            ).first()
+            if not kit:
+                continue
+
+            already_linked = self.db.query(OpportunityKitSalesTeam).filter(
+                OpportunityKitSalesTeam.opportunity_kit_id == kit.id,
+                OpportunityKitSalesTeam.sales_team_id == team.id
+            ).first()
+            if not already_linked:
+                self.db.add(OpportunityKitSalesTeam(
+                    opportunity_kit_id=kit.id,
+                    sales_team_id=team.id
+                ))
+                linked_count += 1
+
+        self.db.commit()
+        return {
+            "success": True,
+            "total_linked": linked_count,
+            "team_name": team.nome
+        }
+
 

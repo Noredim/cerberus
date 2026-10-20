@@ -790,6 +790,20 @@ class InsideIntegrationService:
             except Exception:
                 pass
 
+        ncm_raw = str(data.get("ncm") or "").strip()
+        data_entrada_raw = data.get("dataUltimaEntrada")
+        dt_entrada = None
+        if data_entrada_raw:
+            try:
+                dt_entrada = datetime.fromisoformat(str(data_entrada_raw).replace("Z", "+00:00"))
+            except Exception:
+                pass
+
+        if ncm_raw and not product.ncm_codigo:
+            product.ncm_codigo = ncm_raw
+        if dt_entrada:
+            product.data_ultima_entrada = dt_entrada
+
         product.inside_cached_custo = data.get("custo")
         product.inside_cached_saldo = data.get("saldo")
         product.inside_cached_preco = data.get("preco")
@@ -802,6 +816,8 @@ class InsideIntegrationService:
             "success": True,
             "product_id": str(product.id),
             "codigo_service": product.codigo_service,
+            "ncm": product.ncm_codigo,
+            "data_ultima_entrada": product.data_ultima_entrada.isoformat() if product.data_ultima_entrada else None,
             "custo": float(product.inside_cached_custo or 0),
             "saldo": float(product.inside_cached_saldo or 0),
             "preco": float(product.inside_cached_preco or 0),
@@ -911,6 +927,8 @@ class InsideIntegrationService:
                     "codigo": matched_product.codigo,
                     "nome": matched_product.nome,
                     "codigo_service": matched_product.codigo_service,
+                    "ncm_codigo": matched_product.ncm_codigo,
+                    "data_ultima_entrada": matched_product.data_ultima_entrada.isoformat() if matched_product.data_ultima_entrada else None,
                     "categoria": matched_product.categoria,
                     "part_number": matched_product.part_number,
                     "ultimo_preco_compra": float(matched_product.ultimo_preco_compra) if matched_product.ultimo_preco_compra else None,
@@ -1047,11 +1065,22 @@ class InsideIntegrationService:
 
         now = datetime.now(timezone.utc)
         marca, fab = InsideIntegrationService.extract_brand_manufacturer(data.get("descricao"))
+        ncm_raw = str(data.get("ncm") or "").strip()
+        data_entrada_raw = data.get("dataUltimaEntrada")
+        dt_entrada = None
+        if data_entrada_raw:
+            try:
+                dt_entrada = datetime.fromisoformat(str(data_entrada_raw).replace("Z", "+00:00"))
+            except Exception:
+                pass
+
         new_product = Product(
             tenant_id=tenant_id,
             company_id=company_id,
             codigo=sku,
             codigo_service=cod_produto,
+            ncm_codigo=ncm_raw if ncm_raw else None,
+            data_ultima_entrada=dt_entrada,
             nome=data.get("descricao", f"PRODUTO INSIDE {cod_produto}").strip().upper()[:300],
             descricao=data.get("descricao"),
             marca=marca,
@@ -1076,6 +1105,8 @@ class InsideIntegrationService:
             "codigo": new_product.codigo,
             "nome": new_product.nome,
             "codigo_service": new_product.codigo_service,
+            "ncm": new_product.ncm_codigo,
+            "data_ultima_entrada": new_product.data_ultima_entrada.isoformat() if new_product.data_ultima_entrada else None,
             "custo": float(new_product.inside_cached_custo or 0),
             "saldo": float(new_product.inside_cached_saldo or 0),
         }
@@ -1249,6 +1280,14 @@ class InsideIntegrationService:
             saldo_val = float(item_data.get("saldo") or 0.0)
             preco_val = float(item_data.get("preco") or 0.0)
             cod_est = str(item_data.get("codEstoque", ""))
+            ncm_raw = str(item_data.get("ncm") or "").strip()
+            data_entrada_raw = item_data.get("dataUltimaEntrada")
+            dt_entrada = None
+            if data_entrada_raw:
+                try:
+                    dt_entrada = datetime.fromisoformat(str(data_entrada_raw).replace("Z", "+00:00"))
+                except Exception:
+                    pass
 
             if matched_product:
                 linked_counter_ref[0] += 1
@@ -1256,6 +1295,15 @@ class InsideIntegrationService:
                 if matched_product.codigo_service is None and cod_int:
                     matched_product.codigo_service = cod_int
                     prods_by_cod_service[cod_int] = matched_product
+
+                if ncm_raw and not matched_product.ncm_codigo:
+                    matched_product.ncm_codigo = ncm_raw
+                if dt_entrada:
+                    dt_new = dt_entrada.astimezone(timezone.utc) if dt_entrada.tzinfo else dt_entrada.replace(tzinfo=timezone.utc)
+                    curr_dt = matched_product.data_ultima_entrada
+                    dt_curr = (curr_dt.astimezone(timezone.utc) if curr_dt.tzinfo else curr_dt.replace(tzinfo=timezone.utc)) if curr_dt else None
+                    if not dt_curr or dt_new > dt_curr:
+                        matched_product.data_ultima_entrada = dt_entrada
 
                 # Atualiza cache geral da tabela products se for empresa 1 (Stelmat) ou se não tiver ainda
                 if empresa_erp == "1" or not matched_product.inside_cached_saldo:
@@ -1274,6 +1322,8 @@ class InsideIntegrationService:
                     company_id=company_id,
                     codigo=sku,
                     codigo_service=cod_int,
+                    ncm_codigo=ncm_raw if ncm_raw else None,
+                    data_ultima_entrada=dt_entrada,
                     nome=desc.upper()[:300] if desc else f"PRODUTO ERP {cod_str}",
                     descricao=desc,
                     marca=marca,
@@ -1308,6 +1358,8 @@ class InsideIntegrationService:
                 stock_record.preco = preco_val
                 stock_record.cod_estoque = cod_est
                 stock_record.cod_produto_erp = cod_int or 0
+                if dt_entrada:
+                    stock_record.data_ultima_entrada = dt_entrada
                 stock_record.last_sync_at = now
                 stock_record.raw_data = item_data
             else:
@@ -1320,6 +1372,7 @@ class InsideIntegrationService:
                     saldo=saldo_val,
                     custo=custo_val,
                     preco=preco_val,
+                    data_ultima_entrada=dt_entrada,
                     last_sync_at=now,
                     raw_data=item_data,
                 )

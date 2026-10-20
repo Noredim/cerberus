@@ -51,9 +51,13 @@
 - **Painel de Controle Inside ERP (`InsideIntegrationTab.tsx`):**
   - Cards de métricas em tempo real das posições de estoque (Empresa 02 Secundário, Empresa 01 Novos e Serviços ERP).
   - Botão de ação "Sincronizar Estoques Multi-Empresa & Serviços" com relatório detalhado de itens criados e vinculados.
-- **Modal de Busca de Produtos (`ProductSearchModal.tsx`):**
-  - Suporte ao filtro por equipe `salesTeamId`.
-  - Badges visuais de saldo e custo por empresa (`Stelseg Sec` e `Stelmat Novos`) respeitando a regra de Purple Ban.
+- **Modal de Busca e Seleção de Produtos ERP (`ProductSearchModal.tsx` & `KitErpConciliationModal.tsx`):**
+  - Suporte aos parâmetros `targetEmpresaErp` ('1' ou '2') e `onlyErpCorrelated`.
+  - Exibição destacada do código Inside ERP (`cod_produto_erp`) nos cards de produto.
+  - Tooltip informativo interativo no badge do Inside com: Cód. Produto ERP, Valor de Custo na empresa, Saldo em Estoque e Data da Última Entrada.
+  - Busca textual aprimorada suportando código do ERP Inside diretamente no input de pesquisa.
+  - Filtragem estrita: esconde produtos não cadastrados ou não correlacionados com a empresa selecionada.
+  - Correção na comparação de fusos de `dataUltimaEntrada` (`TypeError: can't compare offset-naive and offset-aware datetimes`) no serviço de sincronização do ERP Inside.
 - **Montagem de Kits (`OpportunityKitForm.tsx`):**
   - Propagação do `salesTeamId` da equipe selecionada para o modal de busca de produtos.
 
@@ -61,5 +65,6 @@
 
 ## 4. Ambiente de Produção & Infraestrutura
 - Gateway Nginx atualizado e roteando requisições para `web` e `api`.
-- Migrações sincronizadas e aplicadas no PostgreSQL até `a1b2c3d4e603`.
+- Migrações sincronizadas e aplicadas no PostgreSQL até `a1b2c3d4e605`.
+
 

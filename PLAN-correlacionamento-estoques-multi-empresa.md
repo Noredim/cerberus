@@ -16,7 +16,7 @@ Integrar e correlacionar de forma contínua e automatizada os estoques do **Insi
 5. **Regra de Equipe Comercial (`utiliza_apenas_itens_erp`):**
    - Flag no cadastro de equipes (`company_sales_teams`).
    - Quando ativada, bloqueia a seleção de kits e produtos sem correlação ERP.
-   - Para equipe **Stelseg**, prioriza o estoque secundário (Empresa 02).
+   - Para equipe **Stelseg**, prioriza o estoque secundário (Empresa 02 com saldo > 0). Quando não houver saldo, realiza fallback para Empresa 01 (Novos). Caso o item esteja zerado nas duas posições (ou Empresa 02 zerada sem saldo em 01), deve ser indicado e atribuído como **Stelmat Empresa 01**.
    - Para equipe **Stelmat**, restringe a produtos com posição na Empresa 01 tipo novos.
    - Quando desativada, mantém integralmente o fluxo normal do Cerberus.
 6. **Custo Puro de Entrada:** Itens com correlação ERP têm seus custos tratados como valor final líquido, isentos de acréscimo de impostos de compra (ST, DIFAL, frete de entrada, IPI) na formação de preço.

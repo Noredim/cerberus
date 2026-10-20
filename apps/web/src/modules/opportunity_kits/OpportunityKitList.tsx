@@ -1,10 +1,27 @@
 import { useEffect, useState, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Plus, Package, Trash2, AlertTriangle, Search, ArrowUpDown, ArrowUp, ArrowDown, X, Clock } from 'lucide-react';
+import {
+  Plus,
+  Package,
+  Trash2,
+  AlertTriangle,
+  Search,
+  ArrowUpDown,
+  ArrowUp,
+  ArrowDown,
+  X,
+  Clock,
+  Layers,
+  Users,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight
+} from 'lucide-react';
 import { Button } from '../../components/ui/Button';
 import { api } from '../../services/api';
 import { useAuth } from '../../contexts/AuthContext';
 import Modal from '../../components/modals/Modal';
+import { KitErpConciliationModal } from './KitErpConciliationModal';
 
 interface KitSummary {
   valor_mensal_kit: number;
@@ -12,6 +29,12 @@ interface KitSummary {
   lucro_mensal_kit: number;
   margem_kit: number;
   roi_meses: number;
+}
+
+interface KitSalesTeam {
+  id: string;
+  sales_team_id: string;
+  nome_equipe?: string | null;
 }
 
 interface Kit {
@@ -22,6 +45,13 @@ interface Kit {
   created_at?: string;
   updated_at?: string;
   summary?: KitSummary;
+  sales_teams?: KitSalesTeam[];
+}
+
+interface SalesTeamOption {
+  id: string;
+  nome: string;
+  ativo?: boolean;
 }
 
 const fmtC = (v: number) =>
@@ -57,14 +87,39 @@ export const OpportunityKitList = () => {
   const [sortField, setSortField] = useState<SortField>('updated_at');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
 
+  // Sales Teams Filter & Pagination
+  const [salesTeams, setSalesTeams] = useState<SalesTeamOption[]>([]);
+  const [selectedTeamFilter, setSelectedTeamFilter] = useState<string>('ALL');
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const pageSize = 15;
+
   // Deletion modal state
   const [kitToDelete, setKitToDelete] = useState<Kit | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
+  // ERP Conciliation modal state
+  const [isConciliationOpen, setIsConciliationOpen] = useState(false);
+
   useEffect(() => {
-    if (activeCompanyId) fetchKits();
+    if (activeCompanyId) {
+      fetchKits();
+      fetchSalesTeams();
+    }
   }, [activeCompanyId]);
+
+  const fetchSalesTeams = async () => {
+    try {
+      const { data } = await api.get(`/companies/${activeCompanyId}/sales-teams`);
+      setSalesTeams((data || []).filter((t: any) => t.ativo));
+    } catch (error) {
+      console.warn('Erro ao carregar equipes de vendas:', error);
+    }
+  };
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [search, selectedTeamFilter]);
 
   const fetchKits = async () => {
     try {
@@ -116,9 +171,29 @@ export const OpportunityKitList = () => {
 
   const filteredAndSortedKits = useMemo(() => {
     const term = search.trim().toLowerCase();
-    const filtered = kits.filter(k => !term || (k.nome_kit && k.nome_kit.toLowerCase().includes(term)));
+    let list = kits;
 
-    return [...filtered].sort((a, b) => {
+    if (term) {
+      list = list.filter(k => k.nome_kit && k.nome_kit.toLowerCase().includes(term));
+    }
+
+    if (selectedTeamFilter !== 'ALL') {
+      list = list.filter(k => {
+        const teams = k.sales_teams || [];
+        // 1. Sem restrição de equipe: disponível para todas as equipes
+        if (teams.length === 0) return true;
+
+        // 2. Vínculo direto com a equipe selecionada
+        if (teams.some(t => t.sales_team_id === selectedTeamFilter)) return true;
+
+        // 3. Regra: quando for disponível para as duas equipes, não importa o filtro, deve aparecer para as duas!
+        if (teams.length >= 2) return true;
+
+        return false;
+      });
+    }
+
+    return [...list].sort((a, b) => {
       let valA: any;
       let valB: any;
 
@@ -172,7 +247,14 @@ export const OpportunityKitList = () => {
 
       return 0;
     });
-  }, [kits, search, sortField, sortOrder]);
+  }, [kits, search, selectedTeamFilter, sortField, sortOrder]);
+
+  const totalPages = Math.ceil(filteredAndSortedKits.length / pageSize) || 1;
+  const paginatedKits = useMemo(() => {
+    const start = (currentPage - 1) * pageSize;
+    return filteredAndSortedKits.slice(start, start + pageSize);
+  }, [filteredAndSortedKits, currentPage, pageSize]);
+
 
   const renderSortIcon = (field: SortField) => {
     if (sortField !== field) {
@@ -195,33 +277,64 @@ export const OpportunityKitList = () => {
             Gerencie os combos de produtos e cálculos de locação vinculados a este orçamento.
           </p>
         </div>
-        <Button onClick={() => navigate(`/cadastros/kits/novo`)}>
-          <Plus className="w-4 h-4 mr-2" />
-          Novo Kit
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            onClick={() => setIsConciliationOpen(true)}
+            className="border-blue-500/30 text-blue-700 dark:text-blue-400 hover:bg-blue-500/10"
+          >
+            <Layers className="w-4 h-4 mr-2 text-blue-600" />
+            Conferência de Itens ERP
+          </Button>
+          <Button onClick={() => navigate(`/cadastros/kits/novo`)}>
+            <Plus className="w-4 h-4 mr-2" />
+            Novo Kit
+          </Button>
+        </div>
       </div>
 
-      {/* Filter / Search Bar */}
+      {/* Filter / Search Bar & Team Filter */}
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-        <div className="relative flex-1 max-w-md">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-text-muted pointer-events-none" />
-          <input
-            type="text"
-            placeholder="Buscar por nome do kit..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="w-full pl-9 pr-9 py-2 border border-border-subtle rounded-xl bg-bg-surface text-text-primary text-sm focus:outline-none focus:border-brand-primary focus:ring-1 focus:ring-brand-primary/20 transition-all duration-150 shadow-xs"
-          />
-          {search && (
-            <button
-              type="button"
-              onClick={() => setSearch('')}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-text-muted hover:text-text-primary rounded-md transition-colors"
-              title="Limpar busca"
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 flex-1 max-w-2xl">
+          {/* Search by kit name */}
+          <div className="relative flex-1">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-text-muted pointer-events-none" />
+            <input
+              type="text"
+              placeholder="Buscar por nome do kit..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="w-full pl-9 pr-9 py-2 border border-border-subtle rounded-xl bg-bg-surface text-text-primary text-sm focus:outline-none focus:border-brand-primary focus:ring-1 focus:ring-brand-primary/20 transition-all duration-150 shadow-xs"
+            />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-text-muted hover:text-text-primary rounded-md transition-colors"
+                title="Limpar busca"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          {/* Filter by Sales Team */}
+          <div className="relative w-full sm:w-64">
+            <Users className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-text-muted pointer-events-none" />
+            <select
+              value={selectedTeamFilter}
+              onChange={(e) => setSelectedTeamFilter(e.target.value)}
+              className="w-full pl-9 pr-8 py-2 border border-border-subtle rounded-xl bg-bg-surface text-text-primary text-sm focus:outline-none focus:border-brand-primary focus:ring-1 focus:ring-brand-primary/20 transition-all duration-150 shadow-xs appearance-none cursor-pointer"
             >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          )}
+              <option value="ALL">Todas as Equipes de Venda</option>
+              {salesTeams.map((team) => (
+                <option key={team.id} value={team.id}>
+                  {team.nome}
+                </option>
+              ))}
+            </select>
+            <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-text-muted pointer-events-none" />
+          </div>
         </div>
 
         <div className="text-xs text-text-muted flex items-center gap-1.5 self-end sm:self-center">
@@ -229,12 +342,13 @@ export const OpportunityKitList = () => {
           <span>
             {kits.length === 0
               ? 'Nenhum kit'
-              : search
+              : (search || selectedTeamFilter !== 'ALL')
               ? `${filteredAndSortedKits.length} de ${kits.length} kit(s)`
               : `${kits.length} kit(s) cadastrado(s)`}
           </span>
         </div>
       </div>
+
 
       {/* Table Card */}
       <div className="bg-bg-surface border border-border-subtle rounded-xl overflow-hidden shadow-sm">
@@ -266,8 +380,9 @@ export const OpportunityKitList = () => {
             </Button>
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm text-left">
+          <>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-left">
               <thead className="bg-bg-deep/50 text-text-muted font-medium border-b border-border-subtle">
                 <tr>
                   <th
@@ -346,16 +461,49 @@ export const OpportunityKitList = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-border-subtle">
-                {filteredAndSortedKits.map((kit) => {
+                {paginatedKits.map((kit) => {
                   const isRental = RENTAL_TYPES.includes(kit.tipo_contrato);
                   const valorMensal = kit.summary?.valor_mensal_antes_impostos ?? kit.summary?.valor_mensal_kit ?? 0;
                   const lucro = kit.summary?.lucro_mensal_kit ?? 0;
                   const margem = kit.summary?.margem_kit ?? 0;
                   const roi = kit.summary?.roi_meses ?? 0;
+                  const teams = kit.sales_teams || [];
 
                   return (
                     <tr key={kit.id} className="hover:bg-bg-deep/30 transition-colors">
-                      <td className="px-6 py-4 font-medium text-text-primary">{kit.nome_kit}</td>
+                      <td className="px-6 py-4">
+                        <div className="font-semibold text-text-primary text-sm">{kit.nome_kit}</div>
+                        {/* Etiquetas das equipes de vendas vinculadas */}
+                        <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                          {teams.length === 0 ? (
+                            <span className="text-[10px] font-medium px-2 py-0.5 rounded-md bg-slate-500/10 text-slate-500 border border-slate-500/20 italic">
+                              Disponível para Todas as Equipes
+                            </span>
+                          ) : (
+                            teams.map((st) => {
+                              const nome = st.nome_equipe || 'Equipe';
+                              const isStelseg = nome.toLowerCase().includes('stelseg');
+                              const isStelmat = nome.toLowerCase().includes('stelmat');
+
+                              return (
+                                <span
+                                  key={st.id}
+                                  className={`text-[10px] font-semibold px-2 py-0.5 rounded-md border flex items-center gap-1 ${
+                                    isStelseg
+                                      ? 'bg-blue-500/10 text-blue-700 dark:text-blue-400 border-blue-500/25'
+                                      : isStelmat
+                                      ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/25'
+                                      : 'bg-slate-500/10 text-slate-700 dark:text-slate-300 border-slate-500/25'
+                                  }`}
+                                >
+                                  <Users className="w-3 h-3 opacity-70" />
+                                  {nome}
+                                </span>
+                              );
+                            })
+                          )}
+                        </div>
+                      </td>
                       <td className="px-6 py-4 text-text-secondary">{kit.tipo_contrato}</td>
                       <td className="px-6 py-4 text-center text-text-secondary">{kit.quantidade_kits}</td>
 
@@ -416,8 +564,73 @@ export const OpportunityKitList = () => {
               </tbody>
             </table>
           </div>
-        )}
-      </div>
+
+          {/* Pagination Controls */}
+          {filteredAndSortedKits.length > pageSize && (
+            <div className="px-6 py-3.5 border-t border-border-subtle bg-bg-surface flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-text-muted">
+              <div>
+                Mostrando <strong>{(currentPage - 1) * pageSize + 1}</strong> a{' '}
+                <strong>{Math.min(currentPage * pageSize, filteredAndSortedKits.length)}</strong> de{' '}
+                <strong>{filteredAndSortedKits.length}</strong> kits
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                  disabled={currentPage === 1}
+                  className="h-8 px-2.5 text-xs"
+                >
+                  <ChevronLeft className="w-4 h-4 mr-1" />
+                  Anterior
+                </Button>
+
+                <div className="flex items-center gap-1 px-1">
+                  {Array.from({ length: totalPages }, (_, i) => i + 1).map((page) => {
+                    const isCurrent = page === currentPage;
+                    if (totalPages > 7) {
+                      if (page !== 1 && page !== totalPages && Math.abs(page - currentPage) > 1) {
+                        if (page === 2 || page === totalPages - 1) {
+                          return <span key={page} className="px-1 text-text-muted">...</span>;
+                        }
+                        return null;
+                      }
+                    }
+                    return (
+                      <button
+                        key={page}
+                        type="button"
+                        onClick={() => setCurrentPage(page)}
+                        className={`min-w-8 h-8 rounded-lg font-medium transition-all ${
+                          isCurrent
+                            ? 'bg-brand-primary text-white font-bold shadow-xs'
+                            : 'bg-bg-deep/50 hover:bg-bg-deep text-text-secondary hover:text-text-primary'
+                        }`}
+                      >
+                        {page}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                  disabled={currentPage === totalPages}
+                  className="h-8 px-2.5 text-xs"
+                >
+                  Próxima
+                  <ChevronRight className="w-4 h-4 ml-1" />
+                </Button>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+
 
       {/* Confirmation Modal for Deletion */}
       <Modal
@@ -459,6 +672,12 @@ export const OpportunityKitList = () => {
           </div>
         </div>
       </Modal>
+
+      <KitErpConciliationModal
+        isOpen={isConciliationOpen}
+        onClose={() => setIsConciliationOpen(false)}
+        onSuccess={() => fetchKits()}
+      />
     </div>
   );
 };

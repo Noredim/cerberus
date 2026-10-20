@@ -127,6 +127,7 @@ export function SalesBudgetList() {
       const params = new URLSearchParams({
         skip: skip.toString(),
         limit: itemsPerPage.toString(),
+        express_only: 'false',
       });
       if (debouncedSearch) params.append('q', debouncedSearch);
       if (statusFilter) params.append('status', statusFilter);

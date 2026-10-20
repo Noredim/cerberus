@@ -26,3 +26,14 @@ def unaccent_ilike(column, term: str):
     also matches 'câm', 'cám', 'cãm', etc.
     """
     return func.unaccent(column).ilike(func.unaccent(f"%{term}%"))
+
+
+def unaccent_startswith(column, term: str):
+    """Matches column starting with term (accent-insensitive)."""
+    return func.unaccent(column).ilike(func.unaccent(f"{term}%"))
+
+
+def unaccent_word_startswith(column, term: str):
+    """Matches any word inside column starting with term (accent-insensitive)."""
+    return func.unaccent(column).ilike(func.unaccent(f"% {term}%"))
+

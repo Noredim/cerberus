@@ -385,3 +385,69 @@ class OpportunityKitResponse(OpportunityKitBase):
 
     class Config:
         from_attributes = True
+
+
+class KitErpAuditItemOut(BaseModel):
+    item_id: UUID
+    tipo_item: str
+    product_id: Optional[UUID] = None
+    own_service_id: Optional[UUID] = None
+    descricao_item: str
+    quantidade_no_kit: float
+    product_codigo: Optional[str] = None
+    product_nome: Optional[str] = None
+    is_erp_correlated: bool
+    empresa_2_saldo: Optional[float] = None
+    empresa_2_custo: Optional[float] = None
+    empresa_1_saldo: Optional[float] = None
+    empresa_1_custo: Optional[float] = None
+    suggested_product_id: Optional[UUID] = None
+    suggested_product_codigo: Optional[str] = None
+    suggested_product_nome: Optional[str] = None
+    suggested_product_saldo: Optional[float] = None
+    suggested_product_custo: Optional[float] = None
+    correlated_product_id: Optional[UUID] = None
+    correlated_product_codigo: Optional[str] = None
+    correlated_product_nome: Optional[str] = None
+
+
+class KitErpAuditKitOut(BaseModel):
+    id: UUID
+    nome_kit: str
+    tipo_contrato: str
+    tipo_precificacao: str
+    is_100_percent_erp: bool
+    total_items: int
+    correlated_items_count: int
+    unlinked_items_count: int
+    is_linked_to_stelseg: bool
+    sales_teams: List[OpportunityKitSalesTeamResponse] = []
+    custo_total: float
+    venda_total: float
+    margem_geral: float
+    items: List[KitErpAuditItemOut] = []
+
+
+class KitErpAuditSummaryOut(BaseModel):
+    total_kits: int
+    kits_100_percent_erp: int
+    kits_with_unlinked_items: int
+    stelseg_linked_kits: int
+    unlinked_products_distinct_count: int
+    kits: List[KitErpAuditKitOut] = []
+
+
+class KitProductReplaceRequest(BaseModel):
+    source_product_id: UUID
+    target_product_id: Optional[UUID] = None
+    target_stelmat_product_id: Optional[UUID] = None
+    link_catalog_correlation: bool = True
+    kit_ids: Optional[List[UUID]] = None
+    update_item_description: bool = False
+    link_to_stelseg: bool = True
+
+
+class KitBatchLinkTeamRequest(BaseModel):
+    kit_ids: List[UUID]
+    sales_team_id: UUID
+

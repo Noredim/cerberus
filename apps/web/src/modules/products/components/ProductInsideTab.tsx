@@ -224,10 +224,26 @@ export const ProductInsideTab: React.FC<ProductInsideTabProps> = ({
                                 </span>
                             </div>
                         </div>
+                        <div className="grid grid-cols-2 gap-2">
+                            <div>
+                                <span className="text-[10px] font-bold uppercase text-text-muted">Cód. Produto Inside:</span>
+                                <p className="font-mono font-bold text-text-primary text-sm">
+                                    {insideData?.codProduto || codigoService ? `#${insideData?.codProduto || codigoService}` : 'Não vinculado'}
+                                </p>
+                            </div>
+                            <div>
+                                <span className="text-[10px] font-bold uppercase text-text-muted">NCM:</span>
+                                <p className="font-mono font-bold text-text-primary text-sm">
+                                    {insideData?.ncm || '-'}
+                                </p>
+                            </div>
+                        </div>
                         <div>
-                            <span className="text-[10px] font-bold uppercase text-text-muted">Cód. Produto Inside:</span>
-                            <p className="font-mono font-bold text-text-primary text-sm">
-                                {insideData?.codProduto || codigoService ? `#${insideData?.codProduto || codigoService}` : 'Não vinculado'}
+                            <span className="text-[10px] font-bold uppercase text-text-muted">Data da Última Entrada:</span>
+                            <p className="font-medium text-text-primary">
+                                {insideData?.dataUltimaEntrada 
+                                    ? new Date(insideData.dataUltimaEntrada).toLocaleDateString('pt-BR') 
+                                    : '-'}
                             </p>
                         </div>
                         {(insideData?.marca || insideData?.fabricante) && (
@@ -277,6 +293,15 @@ export const ProductInsideTab: React.FC<ProductInsideTabProps> = ({
                                 </div>
                             </div>
                         </div>
+
+                        {insideData?.dataUltimaEntrada && (
+                            <div className="pt-2 border-t border-border-subtle flex items-center justify-between">
+                                <span className="text-[10px] font-bold text-text-muted uppercase">Última Entrada:</span>
+                                <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                                    {new Date(insideData.dataUltimaEntrada).toLocaleDateString('pt-BR')}
+                                </span>
+                            </div>
+                        )}
                     </div>
                 </div>
 

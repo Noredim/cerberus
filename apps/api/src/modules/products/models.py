@@ -52,9 +52,12 @@ class Product(Base):
     inside_cached_saldo = Column(Numeric(15, 4), nullable=True)
     inside_cached_preco = Column(Numeric(15, 4), nullable=True)
     inside_cached_raw = Column(JSONB, nullable=True)
+    data_ultima_entrada = Column(DateTime(timezone=True), nullable=True)
 
     created_at = Column(DateTime(timezone=True), default=func.now())
     updated_at = Column(DateTime(timezone=True), default=func.now(), onupdate=func.now())
+
+    correlated_product_id = Column(UUID(as_uuid=True), ForeignKey("products.id", ondelete="SET NULL"), nullable=True, index=True)
 
     # Relationships
     company = relationship("Company")
@@ -62,6 +65,7 @@ class Product(Base):
     suppliers = relationship("ProductSupplier", back_populates="product", cascade="all, delete-orphan")
     fornecedor_ultimo_preco = relationship("Supplier", foreign_keys=[fornecedor_ultimo_preco_id])
     inside_stocks = relationship("ProductInsideStock", back_populates="product", cascade="all, delete-orphan")
+    correlated_product = relationship("Product", remote_side=[id], foreign_keys=[correlated_product_id], post_update=True)
 
 
 class ProductInsideStock(Base):
@@ -77,6 +81,7 @@ class ProductInsideStock(Base):
     saldo = Column(Numeric(15, 4), default=0.0, nullable=False)
     custo = Column(Numeric(15, 4), default=0.0, nullable=False)
     preco = Column(Numeric(15, 4), default=0.0, nullable=False)
+    data_ultima_entrada = Column(DateTime(timezone=True), nullable=True)
     last_sync_at = Column(DateTime(timezone=True), default=func.now(), nullable=False)
     raw_data = Column(JSONB, nullable=True)
 
