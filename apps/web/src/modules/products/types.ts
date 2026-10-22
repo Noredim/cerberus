@@ -63,6 +63,8 @@ export interface Product {
     suppliers?: ProductSupplier[];
     vlr_referencia_revenda?: number | null;
     vlr_referencia_uso_consumo?: number | null;
+    orcamento_referencia_revenda_id?: string | null;
+    orcamento_referencia_uso_consumo_id?: string | null;
     data_atualizacao_revenda?: string | null;
     data_atualizacao_uso_consumo?: string | null;
     origem_valor_uso_consumo?: string | null;

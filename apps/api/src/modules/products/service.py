@@ -112,30 +112,49 @@ class ProductService:
             query = query.filter(Product.company_id == company_id)
         
         budget = None
+        lic = None
+        linked_pb_product_ids = None
+        is_strict_pb = False
+
         if sales_budget_id:
-            from src.modules.sales_budgets.models import SalesBudget
+            from src.modules.sales_budgets.models import SalesBudget, SalesBudgetPurchaseBudget
+            from src.modules.purchase_budgets.models import PurchaseBudget, PurchaseBudgetItem
+
             budget = self.db.query(SalesBudget).filter(SalesBudget.id == sales_budget_id).first()
+
+            # Orçamentos de compra vinculados diretamente ou pela tabela associativa (M:N)
+            linked_pb_ids_subq = self.db.query(SalesBudgetPurchaseBudget.purchase_budget_id).filter(
+                SalesBudgetPurchaseBudget.sales_budget_id == sales_budget_id
+            )
+            linked_pb_product_ids = self.db.query(PurchaseBudgetItem.product_id).join(
+                PurchaseBudget, PurchaseBudgetItem.budget_id == PurchaseBudget.id
+            ).filter(
+                or_(
+                    PurchaseBudget.sales_budget_id == sales_budget_id,
+                    PurchaseBudget.id.in_(linked_pb_ids_subq)
+                ),
+                PurchaseBudgetItem.product_id.isnot(None)
+            )
+
             if not budget or not getattr(budget, "usar_produtos_gerais", False):
-                from src.modules.purchase_budgets.models import PurchaseBudget, PurchaseBudgetItem
-                query = query.filter(
-                    Product.id.in_(
-                        self.db.query(PurchaseBudgetItem.product_id)
-                        .join(PurchaseBudget)
-                        .filter(PurchaseBudget.sales_budget_id == sales_budget_id)
-                    )
-                )
+                is_strict_pb = True
+                query = query.filter(Product.id.in_(linked_pb_product_ids))
+
         elif licitacao_id:
             from src.modules.licitacoes.models import Licitacao
+            from src.modules.purchase_budgets.models import PurchaseBudget, PurchaseBudgetItem
+
             lic = self.db.query(Licitacao).filter(Licitacao.id == licitacao_id).first()
+            linked_pb_product_ids = self.db.query(PurchaseBudgetItem.product_id).join(
+                PurchaseBudget, PurchaseBudgetItem.budget_id == PurchaseBudget.id
+            ).filter(
+                PurchaseBudget.licitacao_id == licitacao_id,
+                PurchaseBudgetItem.product_id.isnot(None)
+            )
+
             if not lic or not getattr(lic, "usar_produtos_gerais", False):
-                from src.modules.purchase_budgets.models import PurchaseBudget, PurchaseBudgetItem
-                query = query.filter(
-                    Product.id.in_(
-                        self.db.query(PurchaseBudgetItem.product_id)
-                        .join(PurchaseBudget)
-                        .filter(PurchaseBudget.licitacao_id == licitacao_id)
-                    )
-                )
+                is_strict_pb = True
+                query = query.filter(Product.id.in_(linked_pb_product_ids))
 
         has_custom_erp_order = None
         from src.modules.products.models import ProductInsideStock
@@ -161,7 +180,13 @@ class ProductService:
                 Product.tipo == "SERVICO",
                 Product.codigo_service != None
             )
-            query = query.filter(or_(has_direct_erp, has_corr_erp, has_service_erp))
+            erp_cond = or_(has_direct_erp, has_corr_erp, has_service_erp)
+
+            if not is_strict_pb:
+                if linked_pb_product_ids is not None:
+                    query = query.filter(or_(Product.id.in_(linked_pb_product_ids), erp_cond))
+                else:
+                    query = query.filter(erp_cond)
 
             # Priorização na ordenação:
             # 1º: Saldo > 0 nesta empresa
@@ -183,7 +208,11 @@ class ProductService:
             has_custom_erp_order = (has_stock_pos, has_cost_pos)
         elif only_erp_correlated:
             has_any_erp = exists().where(ProductInsideStock.product_id == Product.id) | (Product.codigo_service != None) | (Product.correlated_product_id != None)
-            query = query.filter(has_any_erp)
+            if not is_strict_pb:
+                if linked_pb_product_ids is not None:
+                    query = query.filter(or_(Product.id.in_(linked_pb_product_ids), has_any_erp))
+                else:
+                    query = query.filter(has_any_erp)
 
         # Regra de Equipe Comercial com utiliza_apenas_itens_erp
         effective_team_id = sales_team_id or (getattr(budget, "sales_team_id", None) if budget else None)
@@ -203,11 +232,19 @@ class ProductService:
                             ProductInsideStock.tipo_estoque == "NOVOS"
                         )
                     )
-                    query = query.filter(has_stelmat_novos)
+                    if not is_strict_pb:
+                        if linked_pb_product_ids is not None:
+                            query = query.filter(or_(Product.id.in_(linked_pb_product_ids), has_stelmat_novos))
+                        else:
+                            query = query.filter(has_stelmat_novos)
                 elif "STELSEG" in team_name_upper:
                     # Equipe STELSEG: Deve obrigatoriamente ter correlacionamento (Empresa 01 ou Empresa 02)
                     has_any_erp = exists().where(ProductInsideStock.product_id == Product.id) | (Product.codigo_service != None)
-                    query = query.filter(has_any_erp)
+                    if not is_strict_pb:
+                        if linked_pb_product_ids is not None:
+                            query = query.filter(or_(Product.id.in_(linked_pb_product_ids), has_any_erp))
+                        else:
+                            query = query.filter(has_any_erp)
                     # Prioridade 1: Empresa 02 com saldo > 0
                     has_stelseg_priority = exists().where(
                         and_(
@@ -227,7 +264,11 @@ class ProductService:
                 else:
                     # Qualquer outra equipe com a flag ativada: obrigatoriamente correlacionado com ERP
                     has_any_erp = exists().where(ProductInsideStock.product_id == Product.id) | (Product.codigo_service != None)
-                    query = query.filter(has_any_erp)
+                    if not is_strict_pb:
+                        if linked_pb_product_ids is not None:
+                            query = query.filter(or_(Product.id.in_(linked_pb_product_ids), has_any_erp))
+                        else:
+                            query = query.filter(has_any_erp)
         
         relevance_score = None
         if q and q.strip():
@@ -353,6 +394,9 @@ class ProductService:
         order_clauses = []
         if relevance_score is not None:
             order_clauses.append(relevance_score.desc())
+
+        if linked_pb_product_ids is not None:
+            order_clauses.append(Product.id.in_(linked_pb_product_ids).desc())
 
         if has_custom_erp_order is not None:
             stock_pos, cost_pos = has_custom_erp_order

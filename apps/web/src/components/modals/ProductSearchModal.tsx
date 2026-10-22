@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { Search, X, Loader2, PackageOpen, Plus, Database, Info, Building2, Tag, Coins, Boxes } from 'lucide-react';
+import { Search, X, Loader2, PackageOpen, Plus, Database, Info, Building2, Tag, Coins, Boxes, ReceiptText } from 'lucide-react';
 import { api } from '../../services/api';
 import { Button } from '../ui/Button';
 import { QuickProductCreateModal } from './QuickProductCreateModal';
@@ -263,6 +263,13 @@ export function ProductSearchModal({
                         {product.codigo && (
                           <span className="flex items-center gap-1">
                             <span className="font-medium">SKU:</span> {product.codigo}
+                          </span>
+                        )}
+
+                        {Boolean(product.orcamento_referencia_revenda_id || product.orcamento_referencia_uso_consumo_id) && (
+                          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20">
+                            <ReceiptText className="w-3 h-3 text-amber-600 dark:text-amber-400" />
+                            <span>Cotação de Compra</span>
                           </span>
                         )}
 

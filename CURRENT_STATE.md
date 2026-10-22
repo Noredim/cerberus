@@ -32,9 +32,10 @@
   - Endpoint `POST /companies/{company_id}/inside/sync-multi-stock` e `GET /companies/{company_id}/inside/multi-stock-summary`.
 - **Regras de Equipes de Vendas & Catálogo:**
   - `ProductService.list_products` e `OpportunityKitService.list_kits` respeitam `sales_team_id`:
-    - Se a equipe possui `utiliza_apenas_itens_erp = True`, apenas produtos e kits com correlação ERP ativa são exibidos.
+    - Se a equipe possui `utiliza_apenas_itens_erp = True`, apenas produtos e kits com correlação ERP ativa são exibidos no catálogo geral.
     - Para equipes com nome "STELSEG", prioriza visualização de estoque Empresa 02 (Secundário).
     - Para equipes com nome "STELMAT", exibe apenas produtos com correlação Empresa 01 (Novos).
+    - **Exceção de Oportunidade com Cotação de Fornecedores:** Quando consultado com `sales_budget_id`, todos os itens vinculados aos orçamentos de compras daquela proposta (vínculo direto ou M:N) são obrigatoriamente exibidos e priorizados para composição de kits, tendo ou não correlação/estoque no ERP.
     - Se a flag for `False`, permanece o fluxo padrão do sistema sem restrições.
 - **Formação de Preço e Custo sem Impostos de Compra:**
   - `calculate_product_cost_composition` e `OpportunityKitService.get_product_info`: produtos importados ou correlacionados com o ERP têm ST, DIFAL, IPI e frete CIF zerados na entrada, utilizando o custo do ERP como custo final líquido de almoxarifado.

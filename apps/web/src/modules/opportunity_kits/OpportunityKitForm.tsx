@@ -3840,7 +3840,7 @@ export const OpportunityKitForm = ({
               onClose={() => setShowProductSearch(false)}
               multiSelect={true}
               onSelectMany={handleAddProducts}
-              salesBudgetId={form.sales_budget_id}
+              salesBudgetId={form.sales_budget_id || sourceBudgetId || undefined}
               licitacaoId={form.licitacao_id}
               salesTeamId={initialSalesTeamId || opportunitySalesTeamId || form.sales_team_id || (form.sales_teams && form.sales_teams[0])}
             />

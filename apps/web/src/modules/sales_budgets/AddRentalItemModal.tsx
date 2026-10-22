@@ -49,7 +49,13 @@ export function AddRentalItemModal({ open, onOpenChange, onConfirm, defaultInsta
         setLoading(true);
         try {
           const res = await api.get('/cadastro/produtos', {
-            params: { skip: 0, limit: 10, q: searchTerm, check_active: true }
+            params: {
+              skip: 0,
+              limit: 10,
+              q: searchTerm,
+              check_active: true,
+              ...(salesBudgetId ? { sales_budget_id: salesBudgetId } : {})
+            }
           });
           setProducts(res.data.items || res.data || []);
         } catch (error) {
@@ -275,6 +281,7 @@ export function AddRentalItemModal({ open, onOpenChange, onConfirm, defaultInsta
       <ProductSearchModal
         isOpen={showProductSearch}
         title="Buscar Equipamento"
+        salesBudgetId={salesBudgetId}
         onClose={() => setShowProductSearch(false)}
         onSelect={handleProductSelect}
       />
