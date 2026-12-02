@@ -93,3 +93,10 @@ backups/
 *.sql.gz
 *.sql
 *.pdf
+
+# --- Local Planning & Reference Files -----------------------------------------
+PLAN-stelmat-erp-e-validacao-oportunidade.md
+PLANO-DE-TESTES-STELMAT-ERP-OPORTUNIDADES.md
+PROMPT-INTEGRACAO-INSIDE-STELMAT.md
+formas_pagamento_inside.html
+relacao_materiais_equipamentos.xlsx
