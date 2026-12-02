@@ -39,7 +39,7 @@ def list_products(
     empresa_erp: Optional[str] = Query(None),
     only_erp_correlated: Optional[bool] = Query(None),
     skip: int = Query(0),
-    limit: int = Query(100),
+    limit: int = Query(1000, ge=1, le=5000),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     company_id: str = Depends(get_active_company)

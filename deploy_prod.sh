@@ -22,6 +22,8 @@ fi
 echo "📂 Creating host directories under /opt/cerberus..."
 sudo mkdir -p /opt/cerberus/data/postgres
 sudo mkdir -p /opt/cerberus/data/uploads
+sudo mkdir -p /opt/cerberus/data/private_uploads
+sudo mkdir -p /opt/cerberus/data/whatsapp_auth
 sudo mkdir -p /opt/cerberus/ssl
 
 # 2. Adjust permissions

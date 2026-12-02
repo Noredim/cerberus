@@ -1,10 +1,19 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { X, Save, Loader2 } from 'lucide-react';
-import { createTrigger, updateTrigger, getAvailableActions } from '../../../services/messagingService';
+import { X, Save, Loader2, Mail } from 'lucide-react';
+import {
+    createTrigger,
+    updateTrigger,
+    getAvailableActions,
+    getSmtpConfigs,
+    type SmtpConfigAccount,
+} from '../../../services/messagingService';
 
 interface TriggerFormProps {
     trigger: {
         id: string;
+        email_config_id?: string | null;
+        sender_email?: string | null;
+        sender_label?: string | null;
         action_key: string;
         action_label: string;
         is_active: boolean;
@@ -42,6 +51,7 @@ const TriggerForm: React.FC<TriggerFormProps> = ({ trigger, onClose, onSuccess }
     const isEditing = !!trigger;
     const [saving, setSaving] = useState(false);
     const [actions, setActions] = useState<AvailableAction[]>([]);
+    const [smtpAccounts, setSmtpAccounts] = useState<SmtpConfigAccount[]>([]);
     const [error, setError] = useState('');
 
     const subjectRef = useRef<HTMLInputElement>(null);
@@ -50,6 +60,7 @@ const TriggerForm: React.FC<TriggerFormProps> = ({ trigger, onClose, onSuccess }
     const [form, setForm] = useState({
         action_key: trigger?.action_key || '',
         action_label: trigger?.action_label || '',
+        email_config_id: trigger?.email_config_id || '',
         is_active: trigger?.is_active ?? true,
         subject_template: trigger?.subject_template || '',
         body_template: trigger?.body_template || '',
@@ -60,6 +71,7 @@ const TriggerForm: React.FC<TriggerFormProps> = ({ trigger, onClose, onSuccess }
 
     useEffect(() => {
         loadActions();
+        loadSmtpAccounts();
     }, []);
 
     const loadActions = async () => {
@@ -71,12 +83,29 @@ const TriggerForm: React.FC<TriggerFormProps> = ({ trigger, onClose, onSuccess }
         }
     };
 
+    const loadSmtpAccounts = async () => {
+        try {
+            const list = await getSmtpConfigs();
+            setSmtpAccounts(list || []);
+        } catch (e) {
+            console.error('Failed to load SMTP accounts', e);
+        }
+    };
+
     const handleActionChange = (key: string) => {
         const action = actions.find(a => a.key === key);
+        const isOnboarding = key === 'express_sale.customer_onboarding';
         setForm({
             ...form,
             action_key: key,
             action_label: action?.label || form.action_label,
+            recipients_type: isOnboarding && !isEditing ? 'DYNAMIC' : form.recipients_type,
+            subject_template: isOnboarding && !form.subject_template
+                ? 'Ficha de Cadastro de Cliente — Proposta {{numero_proposta}} ({{equipe_venda}})'
+                : form.subject_template,
+            body_template: isOnboarding && !form.body_template
+                ? `<div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 640px; margin: 0 auto; background: #ffffff; border: 1px solid #dce1f0; border-radius: 10px; overflow: hidden;">\n  <div style="background: #283270; color: #ffffff; padding: 20px 28px;">\n    <h2 style="margin: 0; font-size: 20px;">FICHA DE CADASTRO DE CLIENTE</h2>\n    <p style="margin: 4px 0 0; font-size: 13px; opacity: 0.9;">{{equipe_venda}} · Proposta Comercial Nº {{numero_proposta}}</p>\n  </div>\n  <div style="padding: 24px 28px; color: #1f2433; font-size: 14px; line-height: 1.6;">\n    <p>Olá, <strong>{{cliente}}</strong>!</p>\n    <p>Sua proposta comercial <strong>{{numero_proposta}}</strong> com a <strong>{{equipe_venda}}</strong> foi confirmada junto ao consultor <strong>{{vendedor}}</strong>!</p>\n    <p>Para concluirmos a formalização do seu contrato, clique no botão abaixo para preencher/validar sua <strong>Ficha Cadastral</strong> e anexar os documentos solicitados:</p>\n    <div style="margin: 26px 0; text-align: center;">\n      <a href="{{link_ficha_cadastral}}" target="_blank" style="background: #283270; color: #ffffff; text-decoration: none; padding: 14px 28px; border-radius: 8px; font-weight: bold; font-size: 15px; display: inline-block;">Acessar Ficha de Cadastro de Cliente</a>\n    </div>\n    <p style="font-size: 12px; color: #64748b;">Ou copie e cole este link no seu navegador:<br/><a href="{{link_ficha_cadastral}}" style="color: #283270; word-break: break-all;">{{link_ficha_cadastral}}</a></p>\n  </div>\n  <div style="background: #f2f4fa; padding: 14px 28px; font-size: 12px; color: #6b7186; text-align: center; border-top: 1px solid #dce1f0;">{{equipe_venda}} · Consultor responsável: {{vendedor}}</div>\n</div>`
+                : form.body_template,
         });
     };
 
@@ -97,6 +126,7 @@ const TriggerForm: React.FC<TriggerFormProps> = ({ trigger, onClose, onSuccess }
         const payload: any = {
             action_key: form.action_key,
             action_label: form.action_label,
+            email_config_id: form.email_config_id ? form.email_config_id : null,
             is_active: form.is_active,
             subject_template: form.subject_template,
             body_template: form.body_template,
@@ -250,6 +280,40 @@ const TriggerForm: React.FC<TriggerFormProps> = ({ trigger, onClose, onSuccess }
                                     className="w-full px-3 py-2 rounded-lg border border-border-subtle bg-bg-deep text-text-primary text-sm focus:ring-2 focus:ring-brand-primary/30 focus:border-brand-primary"
                                     required
                                 />
+                            </div>
+
+                            {/* Sender Email Account Selection */}
+                            <div>
+                                <label className="block text-sm font-medium text-text-secondary mb-1 flex items-center gap-1.5">
+                                    <Mail className="w-4 h-4 text-brand-primary" />
+                                    <span>Conta de E-mail para Envio (Remetente SMTP)</span>
+                                </label>
+                                <select
+                                    value={form.email_config_id}
+                                    onChange={e => setForm({ ...form, email_config_id: e.target.value })}
+                                    className="w-full px-3 py-2 rounded-lg border border-border-subtle bg-bg-deep text-text-primary text-sm focus:ring-2 focus:ring-brand-primary/30 focus:border-brand-primary"
+                                >
+                                    <option value="">
+                                        {(() => {
+                                            const def = smtpAccounts.find(a => a.is_default && a.is_active) || smtpAccounts.find(a => a.is_active);
+                                            return def
+                                                ? `Usar conta padrão do sistema — ${def.account_label || def.sender_name} <${def.sender_email}>`
+                                                : 'Usar conta padrão do sistema';
+                                        })()}
+                                    </option>
+                                    {smtpAccounts
+                                        .filter(a => a.is_active || a.id === form.email_config_id)
+                                        .map(acc => (
+                                            <option key={acc.id} value={acc.id}>
+                                                {acc.account_label || acc.sender_name} — &lt;{acc.sender_email}&gt;
+                                                {acc.is_default ? ' (Padrão)' : ''}
+                                                {!acc.is_active ? ' [Inativa]' : ''}
+                                            </option>
+                                        ))}
+                                </select>
+                                <p className="text-[11px] text-text-muted mt-1">
+                                    Selecione qual conta configurada em &quot;Configuração SMTP&quot; realizará os disparos deste trigger.
+                                </p>
                             </div>
 
                             {/* Subject Template */}

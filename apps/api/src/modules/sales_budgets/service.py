@@ -772,6 +772,12 @@ def check_user_has_budget_access(db: Session, user_id: str, tenant_id: str, budg
     is_approver, _ = check_is_approver(db, user_id, tenant_id, budget.company_id)
     if is_approver:
         return True
+
+    # 1b. Analistas de Cadastro podem acessar as oportunidades para conferência documental
+    from src.modules.users.models import User as UserModel
+    u_check = db.query(UserModel).filter(UserModel.id == str(user_id), UserModel.tenant_id == tenant_id).first()
+    if u_check and bool(getattr(u_check, "is_analista_cadastro", False)):
+        return True
     
     # 2. Check if user is the assigned vendedor
     from src.modules.professionals.models import Professional
@@ -1839,6 +1845,7 @@ def list_budgets(
             or_(
                 SalesBudget.titulo.ilike(search_term),
                 SalesBudget.numero_orcamento.ilike(search_term),
+                SalesBudget.cliente_nome_avulso.ilike(search_term),
                 Customer.nome_fantasia.ilike(search_term),
                 Customer.razao_social.ilike(search_term)
             )
@@ -1875,7 +1882,102 @@ def delete_budget(db: Session, tenant_id: str, budget_id: str, user_id: Optional
     db.commit()
     return True
 
-def calculate_product_cost_composition(db: Session, product_id: str, tenant_id: str, tipo: str = "REVENDA", sales_company_id: Optional[str] = None, sales_budget_id: Optional[str] = None, licitacao_id: Optional[str] = None) -> dict:
+def _get_opportunity_product_demand_map(db: Session, sales_budget_id: Optional[str]) -> Dict[str, float]:
+    """
+    Calcula a quantidade total demandada de cada produto (product_id -> float)
+    dentro de uma oportunidade (itens avulsos + kits expandidos).
+    """
+    if not sales_budget_id:
+        return {}
+    from src.modules.opportunity_kits.models import OpportunityKit
+
+    try:
+        sb_uuid = UUID(str(sales_budget_id))
+    except Exception:
+        return {}
+
+    budget = db.query(SalesBudget).filter(SalesBudget.id == sb_uuid).first()
+    if not budget:
+        return {}
+
+    demand: Dict[str, float] = {}
+    kit_occurrences: List[Tuple[UUID, float]] = []
+
+    for item in (budget.items or []):
+        q = float(item.quantidade or 1.0)
+        if item.opportunity_kit_id:
+            kit_occurrences.append((item.opportunity_kit_id, q))
+        elif item.product_id and item.tipo_item == "MERCADORIA":
+            pid_str = str(item.product_id)
+            demand[pid_str] = demand.get(pid_str, 0.0) + q
+
+    for ri in (budget.rental_items or []):
+        q = float(ri.quantidade or 1.0)
+        if ri.opportunity_kit_id:
+            kit_occurrences.append((ri.opportunity_kit_id, q))
+        elif ri.product_id:
+            pid_str = str(ri.product_id)
+            demand[pid_str] = demand.get(pid_str, 0.0) + q
+
+    unique_kit_ids = {k_id for k_id, _ in kit_occurrences if k_id}
+    if unique_kit_ids:
+        kits_found = db.query(OpportunityKit).filter(OpportunityKit.id.in_(unique_kit_ids)).all()
+        kits_by_id = {k.id: k for k in kits_found}
+        for k_id, k_qty in kit_occurrences:
+            kit = kits_by_id.get(k_id)
+            if not kit:
+                continue
+            for ki in (kit.items or []):
+                if ki.tipo_item == "PRODUTO" and ki.product_id:
+                    pid_str = str(ki.product_id)
+                    demand[pid_str] = demand.get(pid_str, 0.0) + (float(ki.quantidade_no_kit or 1.0) * k_qty)
+            for kc in (kit.costs or []):
+                if kc.tipo_item == "PRODUTO" and kc.product_id:
+                    pid_str = str(kc.product_id)
+                    demand[pid_str] = demand.get(pid_str, 0.0) + (float(kc.quantidade or 1.0) * k_qty)
+
+    return demand
+
+
+def _resolve_pb_effective_validade_date(pb: Any):
+    """
+    Resolve a data efetiva de validade de um Orçamento de Compra (PurchaseBudget):
+    1. Se `pb.validade` estiver preenchido explicitamente, usa `pb.validade`.
+    2. Caso contrário, se `pb.data_vencimento_inicial` estiver preenchido e for >= `data_orcamento`, usa `data_vencimento_inicial`.
+    3. Caso contrário, assume validade comercial padrão de 30 dias a partir de `data_orcamento` (ou `created_at`).
+    """
+    from datetime import timedelta
+    if not pb:
+        return None
+    if getattr(pb, "validade", None):
+        v = pb.validade
+        return v.date() if hasattr(v, "date") else v
+
+    orc_dt = getattr(pb, "data_orcamento", None) or getattr(pb, "created_at", None)
+    orc_date = (orc_dt.date() if hasattr(orc_dt, "date") else orc_dt) if orc_dt else None
+
+    venc_dt = getattr(pb, "data_vencimento_inicial", None)
+    if venc_dt:
+        venc_date = venc_dt.date() if hasattr(venc_dt, "date") else venc_dt
+        if orc_date is None or venc_date >= orc_date:
+            return venc_date
+
+    if orc_date is not None:
+        return orc_date + timedelta(days=30)
+    return None
+
+
+def calculate_product_cost_composition(
+    db: Session,
+    product_id: str,
+    tenant_id: str,
+    tipo: str = "REVENDA",
+    sales_company_id: Optional[str] = None,
+    sales_budget_id: Optional[str] = None,
+    licitacao_id: Optional[str] = None,
+    required_qty: Optional[float] = None,
+    sales_team_id: Optional[str] = None,
+) -> dict:
     from src.modules.products.models import Product
     from src.modules.products.service import ProductService
     from src.modules.ncm.services.ncm_service import NcmService
@@ -1888,20 +1990,71 @@ def calculate_product_cost_composition(db: Session, product_id: str, tenant_id: 
     if not product:
         return None
 
-    # Inside ERP Priority Cost: If product is integrated and has Inside cost, use it as default
-    # and bypass entry ST/DIFAL calculations (already considered final acquisition cost).
+    # Regra de Negócio (Estoque ERP vs Orçamento de Compra):
+    # - Caso o produto tenha Saldo no ERP suficiente para atender a demanda (saldo_erp >= effective_req_qty e custo_inside > 0),
+    #   utiliza o custo líquido do ERP SEM cálculo de impostos de compra (IPI = 0, Frete = 0, ST = 0, DIFAL = 0).
+    # - Caso NÃO tenha saldo no ERP (ou saldo_erp < effective_req_qty) e seja utilizado o valor vindo de um
+    #   Orçamento de Compra (purchase_budgets), DEVEM ser calculados todos os impostos de compra (IPI, Frete, ST / DIFAL,
+    #   BIT, Crédito Outorgado) conforme a regra de precificação existente no Cerberus.
     from src.modules.products.service import resolve_product_stock_and_cost
-    sales_team_id_to_use = None
+    sales_team_id_to_use = sales_team_id
+    opp_company_id = None
     if sales_budget_id:
         from src.modules.sales_budgets.models import SalesBudget
-        b = db.query(SalesBudget.sales_team_id).filter(SalesBudget.id == sales_budget_id).first()
-        if b and b[0]:
-            sales_team_id_to_use = b[0]
+        b = db.query(SalesBudget.sales_team_id, SalesBudget.company_id).filter(SalesBudget.id == sales_budget_id).first()
+        if b:
+            if b[0] and not sales_team_id_to_use:
+                sales_team_id_to_use = b[0]
+            if b[1]:
+                opp_company_id = str(b[1])
+
+    effective_company_id = sales_company_id or opp_company_id
 
     pos = resolve_product_stock_and_cost(product, sales_team_id=sales_team_id_to_use, db=db)
     custo_inside = pos["cost"] if (pos["is_erp"] and pos["cost"] > 0) else None
+    saldo_inside = float(pos.get("saldo") or 0.0)
 
-    if custo_inside is not None and custo_inside > 0:
+    # Determina a quantidade necessária do produto no contexto da oportunidade/kit
+    effective_req_qty = float(required_qty) if (required_qty is not None and float(required_qty) > 0) else 0.0
+    if sales_budget_id:
+        demand_map = _get_opportunity_product_demand_map(db, str(sales_budget_id))
+        opp_demand_qty = float(demand_map.get(str(product.id), 0.0))
+        if opp_demand_qty > effective_req_qty:
+            effective_req_qty = opp_demand_qty
+    if effective_req_qty <= 0:
+        effective_req_qty = 1.0
+
+    has_sufficient_erp_stock = bool(
+        custo_inside is not None
+        and custo_inside > 0
+        and saldo_inside > 0
+        and saldo_inside >= effective_req_qty
+    )
+
+    # Verifica Orçamentos de Compra vinculados ao produto
+    from datetime import datetime, timezone
+    now_dt = datetime.now(timezone.utc)
+    pb_candidates = db.query(PurchaseBudgetItem).join(PurchaseBudget).filter(
+        PurchaseBudgetItem.product_id == product_id,
+        PurchaseBudget.tenant_id == tenant_id,
+        PurchaseBudgetItem.valor_unitario > 0,
+    ).order_by(
+        PurchaseBudget.validade.desc().nullslast(),
+        PurchaseBudget.data_orcamento.desc(),
+        PurchaseBudget.created_at.desc(),
+    ).all()
+
+    valid_pb_item = None
+    latest_any_pb_item = pb_candidates[0] if pb_candidates else None
+    for pbi_cand in pb_candidates:
+        pb_cand = pbi_cand.budget
+        eff_val_date = _resolve_pb_effective_validade_date(pb_cand)
+        if eff_val_date and eff_val_date >= now_dt.date():
+            valid_pb_item = pbi_cand
+            break
+
+    # 1. Se tem saldo suficiente no ERP: NÃO calcula impostos de compra (usa custo ERP direto)
+    if has_sufficient_erp_stock:
         uso_consumo = tipo.upper() == "USO_CONSUMO"
         return {
             "base_unitario": custo_inside,
@@ -1921,13 +2074,14 @@ def calculate_product_cost_composition(db: Session, product_id: str, tenant_id: 
             "tipo": "USO_CONSUMO" if uso_consumo else "REVENDA",
             "custo_unit_final": custo_inside,
             "is_inside_erp": True,
+            "saldo_erp": saldo_inside,
         }
 
-    # Select reference price + budget based on tipo
+    # 2. Caso NÃO tenha saldo suficiente no ERP: busca o Orçamento de Compra para calcular os impostos de compra
     uso_consumo = tipo.upper() == "USO_CONSUMO"
-    
-    ref_budget_id = None
-    if sales_budget_id:
+
+    ref_budget_id = valid_pb_item.budget_id if valid_pb_item else None
+    if not ref_budget_id and sales_budget_id:
         # Query across all purchase budgets linked to this opportunity that contain the product
         from src.modules.sales_budgets.models import SalesBudgetPurchaseBudget
         linked_item = db.query(PurchaseBudgetItem).join(PurchaseBudget).filter(
@@ -1941,24 +2095,51 @@ def calculate_product_cost_composition(db: Session, product_id: str, tenant_id: 
             ),
             PurchaseBudget.tenant_id == tenant_id,
             PurchaseBudgetItem.product_id == product_id
-        ).first()
+        ).order_by(PurchaseBudget.data_orcamento.desc(), PurchaseBudget.created_at.desc()).first()
         if linked_item:
             ref_budget_id = linked_item.budget_id
-    elif licitacao_id:
+    elif not ref_budget_id and licitacao_id:
         # Query across all purchase budgets linked to this licitacao that contain the product
         linked_item = db.query(PurchaseBudgetItem).join(PurchaseBudget).filter(
             PurchaseBudget.licitacao_id == licitacao_id,
             PurchaseBudget.tenant_id == tenant_id,
             PurchaseBudgetItem.product_id == product_id
-        ).first()
+        ).order_by(PurchaseBudget.data_orcamento.desc(), PurchaseBudget.created_at.desc()).first()
         if linked_item:
             ref_budget_id = linked_item.budget_id
 
     if not ref_budget_id:
         if uso_consumo:
-            ref_budget_id = product.orcamento_referencia_uso_consumo_id
+            ref_budget_id = product.orcamento_referencia_uso_consumo_id or product.orcamento_referencia_revenda_id
         else:
-            ref_budget_id = product.orcamento_referencia_revenda_id
+            ref_budget_id = product.orcamento_referencia_revenda_id or product.orcamento_referencia_uso_consumo_id
+
+    if not ref_budget_id and latest_any_pb_item:
+        ref_budget_id = latest_any_pb_item.budget_id
+
+    # Apenas se não existir NENHUM orçamento de compra para o produto e ele possuir custo histórico no ERP,
+    # retorna o custo histórico do ERP como último fallback
+    if not ref_budget_id and custo_inside is not None and custo_inside > 0:
+        return {
+            "base_unitario": custo_inside,
+            "ipi_percent": 0.0,
+            "ipi_unitario": 0.0,
+            "frete_cif_unitario": 0.0,
+            "has_st": False,
+            "icms_st_normal": 0.0,
+            "cred_outorgado_percent": 0.0,
+            "cred_outorgado_valor": 0.0,
+            "icms_st_final": 0.0,
+            "is_bit": False,
+            "is_intrastate": True,
+            "uf_origem": "",
+            "uf_destino": "",
+            "difal_unitario": 0.0,
+            "tipo": "USO_CONSUMO" if uso_consumo else "REVENDA",
+            "custo_unit_final": custo_inside,
+            "is_inside_erp": True,
+            "saldo_erp": saldo_inside,
+        }
 
     if uso_consumo:
         custo_ref = float(product.vlr_referencia_uso_consumo or 0)
@@ -2041,8 +2222,8 @@ def calculate_product_cost_composition(db: Session, product_id: str, tenant_id: 
     from src.modules.companies.models import Company, CompanyTaxProfile
     from src.modules.catalog.models import State
     
-    # Check if a custom sales_company_id was passed, otherwise default to the purchase budget company
-    target_company_id = sales_company_id if sales_company_id else str(budget.company_id)
+    # Check if a custom sales_company_id or opportunity company was resolved, otherwise default to the purchase budget company
+    target_company_id = effective_company_id if effective_company_id else str(budget.company_id)
     
     company = db.query(Company).filter(Company.id == target_company_id).first()
     
@@ -2130,6 +2311,8 @@ def calculate_product_cost_composition(db: Session, product_id: str, tenant_id: 
         "custo_unit_final": round(custo_unit_final, 2),
         "perfil_st_ativo": perfil_st_ativo,
         "icms_abatido": round(icms_abatido_unitario, 2),
+        "is_inside_erp": False,
+        "saldo_erp": saldo_inside,
     }
 
 
@@ -2239,6 +2422,306 @@ def recalculate_budget_total(db: Session, budget: SalesBudget):
     budget.valor_total = sale_total + rental_total
 
 
+def validate_opportunity_stock_and_quotes(db: Session, budget: SalesBudget) -> Dict[str, Any]:
+    """
+    Valida a cobertura de Saldo ERP (Stelmat - Estoque NOVOS) e/ou Orçamento de Compra válido
+    vinculado ao produto para todos os equipamentos da oportunidade.
+
+    Regras (Pilar 3):
+    1. Consolida a quantidade total necessária de cada produto (EQUIPAMENTO) na oportunidade
+       (soma dos itens em todos os Kits * quantidade de Kits + itens avulsos de venda/locação).
+    2. Se o produto possui Saldo ERP (Stelmat - NOVOS) >= Quantidade Total Necessária E Custo ERP > 0:
+       -> Status: 'OK_ESTOQUE_ERP'
+    3. Caso não tenha saldo ou não tenha saldo completo (< Quantidade Total Necessária):
+       Verifica se existe um Orçamento de Compra (purchase_budgets) vinculado ao produto
+       com data de validade vigente (validade >= data_atual) e valor_unitario > 0.
+       - Se existir -> Status: 'OK_ORCAMENTO_COMPRA'
+       - Se não existir (ou estiver vencido) -> Status: 'PENDENTE'
+    """
+    from datetime import datetime, timezone
+    from src.modules.opportunity_kits.models import OpportunityKit
+    from src.modules.purchase_budgets.models import PurchaseBudget, PurchaseBudgetItem
+    from src.modules.products.service import resolve_product_stock_and_cost
+    from src.modules.companies.models import SalesTeam
+
+    today = datetime.now(timezone.utc).date()
+
+    team_uses_only_erp = False
+    if getattr(budget, "sales_team_id", None):
+        team_obj = db.query(SalesTeam).filter(SalesTeam.id == budget.sales_team_id).first()
+        if team_obj and getattr(team_obj, "utiliza_apenas_itens_erp", False):
+            team_uses_only_erp = True
+
+    # product_id -> {"total_qty": float, "sources": list of dicts}
+    demand_map: Dict[UUID, Dict[str, Any]] = {}
+
+    def _add_demand(prod_id: UUID, qty: float, source_type: str, source_id: str, source_name: str, kit_id: Optional[str] = None):
+        if not prod_id or qty <= 0:
+            return
+        entry = demand_map.setdefault(prod_id, {"total_qty": 0.0, "sources": []})
+        entry["total_qty"] += float(qty)
+        entry["sources"].append({
+            "source_type": source_type,
+            "source_id": source_id,
+            "source_name": source_name,
+            "kit_id": kit_id,
+            "qty": float(qty),
+        })
+
+    # 1. Itens de Venda (SalesBudgetItem)
+    kit_occurrences: List[Tuple[UUID, float, str, str]] = []
+    for item in (budget.items or []):
+        item_qty = float(item.quantidade or 1.0)
+        if item.opportunity_kit_id:
+            kit_occurrences.append((item.opportunity_kit_id, item_qty, "KIT_VENDA", str(item.id)))
+        elif item.product_id and item.tipo_item == "MERCADORIA":
+            _add_demand(
+                item.product_id,
+                item_qty,
+                "ITEM_VENDA",
+                str(item.id),
+                item.product_nome or "Item de Venda",
+                kit_id=None,
+            )
+
+    # 2. Itens de Locação / Comodato (RentalBudgetItem)
+    for ri in (budget.rental_items or []):
+        ri_qty = float(ri.quantidade or 1.0)
+        if ri.opportunity_kit_id:
+            kit_occurrences.append((ri.opportunity_kit_id, ri_qty, "KIT_LOCACAO", str(ri.id)))
+        elif ri.product_id:
+            _add_demand(
+                ri.product_id,
+                ri_qty,
+                "ITEM_LOCACAO",
+                str(ri.id),
+                ri.product_nome or "Item de Locação",
+                kit_id=None,
+            )
+
+    # 3. Expandir Kits
+    unique_kit_ids = {k_id for k_id, _, _, _ in kit_occurrences if k_id}
+    kits_by_id: Dict[UUID, OpportunityKit] = {}
+    if unique_kit_ids:
+        kits_found = db.query(OpportunityKit).filter(OpportunityKit.id.in_(unique_kit_ids)).all()
+        kits_by_id = {k.id: k for k in kits_found}
+
+    for k_id, k_qty, k_source_type, line_id in kit_occurrences:
+        kit = kits_by_id.get(k_id)
+        if not kit:
+            continue
+        kit_label = kit.nome_kit or "Kit"
+        for ki in (kit.items or []):
+            if ki.tipo_item == "PRODUTO" and ki.product_id:
+                req_q = float(ki.quantidade_no_kit or 1.0) * float(k_qty or 1.0)
+                _add_demand(
+                    ki.product_id,
+                    req_q,
+                    k_source_type,
+                    line_id,
+                    f"Kit: {kit_label}",
+                    kit_id=str(kit.id),
+                )
+        for kc in (kit.costs or []):
+            if kc.tipo_item == "PRODUTO" and kc.product_id:
+                req_q = float(kc.quantidade or 1.0) * float(k_qty or 1.0)
+                _add_demand(
+                    kc.product_id,
+                    req_q,
+                    k_source_type,
+                    line_id,
+                    f"Kit (Custo): {kit_label}",
+                    kit_id=str(kit.id),
+                )
+
+    if not demand_map:
+        return {
+            "is_valid": True,
+            "is_blocking": False,
+            "team_uses_only_erp": team_uses_only_erp,
+            "total_products_checked": 0,
+            "pending_count": 0,
+            "blocking_message": None,
+            "products": [],
+            "pending_products": [],
+            "by_kit_id": {},
+            "by_product_id": {},
+        }
+
+    products_db = db.query(Product).filter(Product.id.in_(list(demand_map.keys()))).all()
+    prods_by_uuid = {p.id: p for p in products_db}
+
+    product_results = []
+    pending_products = []
+    by_product_id: Dict[str, Any] = {}
+    by_kit_id: Dict[str, Dict[str, Any]] = {}
+
+    for prod_id, d_info in demand_map.items():
+        product = prods_by_uuid.get(prod_id)
+        if not product:
+            continue
+        # Valida apenas equipamentos/materiais físicos (ignora serviços/licenças)
+        if product.tipo in ("SERVICO", "LICENCA"):
+            continue
+
+        total_req = round(float(d_info["total_qty"]), 4)
+        pos = resolve_product_stock_and_cost(product, sales_team_id=budget.sales_team_id, db=db)
+        saldo_erp = round(float(pos.get("saldo") or 0.0), 4)
+        custo_erp = round(float(pos.get("cost") or 0.0), 4)
+        dt_ult_entrada = pos.get("data_ultima_entrada") or getattr(product, "data_ultima_entrada", None)
+        cod_erp = getattr(product, "codigo_service", None)
+        if not cod_erp:
+            s_erp = next((s for s in (getattr(product, "inside_stocks", []) or []) if str(s.empresa_erp) == "1"), None)
+            if s_erp:
+                cod_erp = s_erp.cod_produto_erp
+
+        # Verifica orçamentos de compra vinculados ao produto
+        pb_rows = db.query(PurchaseBudgetItem, PurchaseBudget).join(
+            PurchaseBudget, PurchaseBudgetItem.budget_id == PurchaseBudget.id
+        ).filter(
+            PurchaseBudgetItem.product_id == prod_id,
+            PurchaseBudget.tenant_id == budget.tenant_id,
+            PurchaseBudgetItem.valor_unitario > 0,
+        ).order_by(
+            PurchaseBudget.validade.desc().nullslast(),
+            PurchaseBudget.data_orcamento.desc(),
+            PurchaseBudget.created_at.desc(),
+        ).all()
+
+        valid_pb = None
+        valid_pbi = None
+        valid_pb_eff_date = None
+        latest_expired_pb = None
+        latest_expired_eff_date = None
+
+        for pbi_rec, pb_rec in pb_rows:
+            val_date = _resolve_pb_effective_validade_date(pb_rec)
+            if val_date:
+                if val_date >= today:
+                    valid_pb = pb_rec
+                    valid_pbi = pbi_rec
+                    valid_pb_eff_date = val_date
+                    break
+                elif latest_expired_pb is None:
+                    latest_expired_pb = pb_rec
+                    latest_expired_eff_date = val_date
+
+        # Regra de aprovação do item:
+        # 1. Saldo ERP completo (>= total_req) e Custo ERP > 0
+        # 2. Ou Orçamento de Compra vinculado ao produto com validade vigente (>= today)
+        if saldo_erp >= total_req and custo_erp > 0:
+            status_item = "OK_ESTOQUE_ERP"
+            is_item_valid = True
+            motivo = f"Estoque ERP disponível ({saldo_erp:g} un. em estoque para {total_req:g} un. necessárias)."
+        elif valid_pb is not None and valid_pbi is not None:
+            status_item = "OK_ORCAMENTO_COMPRA"
+            is_item_valid = True
+            val_fmt = valid_pb_eff_date.strftime("%d/%m/%Y") if hasattr(valid_pb_eff_date, "strftime") else str(valid_pb_eff_date)[:10]
+            num_orc = valid_pb.numero_orcamento or str(valid_pb.id)[:8]
+            motivo = f"Coberto pelo Orçamento de Compra #{num_orc} (válido até {val_fmt})."
+        else:
+            status_item = "PENDENTE"
+            is_item_valid = False
+            if latest_expired_pb and latest_expired_eff_date:
+                exp_fmt = latest_expired_eff_date.strftime("%d/%m/%Y") if hasattr(latest_expired_eff_date, "strftime") else str(latest_expired_eff_date)[:10]
+                num_exp = latest_expired_pb.numero_orcamento or str(latest_expired_pb.id)[:8]
+                motivo = (
+                    f"Saldo ERP insuficiente (Saldo: {saldo_erp:g} / Necessário: {total_req:g}) "
+                    f"e Orçamento de Compra #{num_exp} vencido em {exp_fmt}."
+                )
+            elif saldo_erp <= 0 and custo_erp <= 0:
+                motivo = (
+                    f"Produto sem saldo no ERP (Necessário: {total_req:g}), sem preço de custo "
+                    f"e sem Orçamento de Compra válido vinculado."
+                )
+            elif saldo_erp <= 0:
+                motivo = (
+                    f"Sem saldo no Estoque Novos Stelmat (Saldo: 0 / Necessário: {total_req:g}) "
+                    f"e sem Orçamento de Compra com validade vigente."
+                )
+            elif saldo_erp >= total_req and custo_erp <= 0:
+                motivo = (
+                    f"Possui saldo no ERP (Saldo: {saldo_erp:g} / Necessário: {total_req:g}), "
+                    f"porém está com Custo R$ 0,00 no ERP e sem Orçamento de Compra vigente."
+                )
+            else:
+                motivo = (
+                    f"Saldo ERP parcial/insuficiente (Saldo: {saldo_erp:g} / Necessário: {total_req:g}) "
+                    f"e sem Orçamento de Compra com validade vigente."
+                )
+
+        kit_names = sorted({s["source_name"] for s in d_info["sources"] if s.get("source_name")})
+        kit_ids_for_prod = sorted({s["kit_id"] for s in d_info["sources"] if s.get("kit_id")})
+
+        item_dict = {
+            "product_id": str(product.id),
+            "codigo": product.codigo,
+            "cod_produto_erp": cod_erp,
+            "nome": product.nome,
+            "qtd_necessaria": total_req,
+            "saldo_erp": saldo_erp,
+            "ultimo_custo_erp": custo_erp,
+            "data_ultima_compra": dt_ult_entrada.isoformat() if hasattr(dt_ult_entrada, "isoformat") else (str(dt_ult_entrada) if dt_ult_entrada else None),
+            "status": status_item,
+            "is_valid": is_item_valid,
+            "motivo": motivo,
+            "orcamento_compra_id": str(valid_pb.id) if valid_pb else (str(latest_expired_pb.id) if latest_expired_pb else None),
+            "orcamento_compra_numero": (valid_pb.numero_orcamento if valid_pb else (latest_expired_pb.numero_orcamento if latest_expired_pb else None)),
+            "orcamento_compra_validade": (
+                valid_pb.validade.isoformat() if (valid_pb and hasattr(valid_pb.validade, "isoformat"))
+                else (latest_expired_pb.validade.isoformat() if (latest_expired_pb and hasattr(latest_expired_pb.validade, "isoformat")) else None)
+            ),
+            "orcamento_compra_vencido": bool(not valid_pb and latest_expired_pb is not None),
+            "custo_orcamento_compra": float(valid_pbi.valor_unitario) if valid_pbi else None,
+            "origens": kit_names,
+            "kit_ids": kit_ids_for_prod,
+        }
+
+        product_results.append(item_dict)
+        by_product_id[str(product.id)] = item_dict
+        if not is_item_valid:
+            pending_products.append(item_dict)
+
+        for k_id_str in kit_ids_for_prod:
+            k_entry = by_kit_id.setdefault(k_id_str, {
+                "kit_id": k_id_str,
+                "is_valid": True,
+                "pending_count": 0,
+                "pending_items": [],
+                "items": [],
+            })
+            k_entry["items"].append(item_dict)
+            if not is_item_valid:
+                k_entry["is_valid"] = False
+                k_entry["pending_count"] += 1
+                k_entry["pending_items"].append(item_dict)
+
+    is_blocking = bool(team_uses_only_erp and len(pending_products) > 0)
+    blocking_message = None
+    if is_blocking:
+        linhas = [
+            "Não é possível emitir a proposta ou avançar a oportunidade pois a Equipe de Venda selecionada utiliza apenas itens do ERP e existem produtos com pendência de saldo no ERP ou sem Orçamento de Compra com validade vigente:"
+        ]
+        for pp in pending_products:
+            cod_label = f"{pp['codigo']}" + (f" / ERP #{pp['cod_produto_erp']}" if pp.get("cod_produto_erp") else "")
+            orig_label = f" [{', '.join(pp['origens'])}]" if pp.get("origens") else ""
+            linhas.append(f"• {cod_label} - {pp['nome']}{orig_label}: {pp['motivo']}")
+        blocking_message = "\n".join(linhas)
+
+    return {
+        "is_valid": not is_blocking,
+        "is_blocking": is_blocking,
+        "team_uses_only_erp": team_uses_only_erp,
+        "total_products_checked": len(product_results),
+        "pending_count": len(pending_products),
+        "blocking_message": blocking_message,
+        "products": product_results,
+        "pending_products": pending_products,
+        "by_kit_id": by_kit_id,
+        "by_product_id": by_product_id,
+    }
+
+
 def enviar_para_aprovacao(db: Session, tenant_id: str, budget_id: str, user_id: str, justificativa: str) -> SalesBudget:
     budget = db.query(SalesBudget).filter(
         SalesBudget.id == budget_id,
@@ -2255,6 +2738,10 @@ def enviar_para_aprovacao(db: Session, tenant_id: str, budget_id: str, user_id: 
         
     if len(budget.items) == 0 and len(budget.rental_items) == 0:
         raise ValueError("Oportunidade deve conter pelo menos um item/kit para ser enviada para aprovação.")
+
+    stock_val = validate_opportunity_stock_and_quotes(db, budget)
+    if not stock_val["is_valid"]:
+        raise ValueError(stock_val["blocking_message"])
         
     old_status = budget.status
     budget.status = "ENVIADO_APROVACAO"
@@ -2342,6 +2829,10 @@ def aprovar_oportunidade(db: Session, tenant_id: str, budget_id: str, user_id: s
     is_approver, cargo_aprovador = check_is_approver(db, user_id, tenant_id, budget.company_id)
     if not is_approver:
         raise PermissionError("Usuário não possui cargo de aprovação (Gerente ou Diretor).")
+
+    stock_val = validate_opportunity_stock_and_quotes(db, budget)
+    if not stock_val["is_valid"]:
+        raise ValueError(stock_val["blocking_message"])
         
     old_status = budget.status
     budget.status = "APROVADO"
@@ -2492,6 +2983,10 @@ def ganhar_oportunidade(db: Session, tenant_id: str, budget_id: str, user_id: st
     check_budget_locked(budget)
     if budget.status != "APROVADO":
         raise ValueError("Apenas oportunidades com status APROVADO podem ser ganhas.")
+
+    stock_val = validate_opportunity_stock_and_quotes(db, budget)
+    if not stock_val["is_valid"]:
+        raise ValueError(stock_val["blocking_message"])
         
     old_status = budget.status
     budget.status = "GANHO"
@@ -2675,6 +3170,10 @@ def get_opportunity_dre(db: Session, tenant_id: str, opportunity_id: UUID, compa
         
     is_rental_opp = len(opportunity.rental_items) > 0
     prazo_contrato = Decimal(str(opportunity.prazo_contrato_meses or 36))
+    is_express_sale = bool(
+        any(isinstance(g, dict) and g.get("is_express") for g in (opportunity.proposal_custom_groupings or []))
+        or (opportunity.sales_team and getattr(opportunity.sales_team, "permite_venda_express", False))
+    )
 
     # Get kits from the items of SalesBudget (SalesBudgetItem & RentalBudgetItem)
     kit_ids = set()
@@ -2716,27 +3215,74 @@ def get_opportunity_dre(db: Session, tenant_id: str, opportunity_id: UUID, compa
     # 1. Populate from direct items in opportunity.items
     for item in opportunity.items:
         if not item.opportunity_kit_id and item.product_id:
-            difal = Decimal(str(getattr(item, "difal_unit", None) or 0.0))
-            st = Decimal(str(getattr(item, "icms_st_unit", None) or 0.0))
+            comp_item = calculate_product_cost_composition(
+                db,
+                str(item.product_id),
+                tenant_id,
+                "REVENDA",
+                sales_company_id=str(opportunity.company_id) if opportunity.company_id else None,
+                sales_budget_id=str(opportunity_id),
+                required_qty=float(item.quantidade or 1.0),
+            )
+            if comp_item:
+                difal = Decimal(str(comp_item.get("difal_unitario") or 0.0))
+                st = Decimal(str(comp_item.get("icms_st_final") or 0.0))
+                ipi = Decimal(str(comp_item.get("ipi_unitario") or 0.0))
+                frete = Decimal(str(comp_item.get("frete_cif_unitario") or 0.0))
+                is_erp_cov = bool(comp_item.get("is_inside_erp"))
+            else:
+                difal = Decimal(str(getattr(item, "difal_unit", None) or 0.0))
+                st = Decimal(str(getattr(item, "icms_st_unit", None) or 0.0))
+                ipi = Decimal("0.0")
+                frete = Decimal("0.0")
+                is_erp_cov = False
             opp_product_taxes[item.product_id] = {
                 "difal": difal,
                 "st": st,
+                "ipi": ipi,
+                "frete": frete,
+                "is_inside_erp": is_erp_cov,
                 "source": "opportunity_item"
             }
             
     # 2. Populate from direct items in opportunity.rental_items
     for item in opportunity.rental_items:
         if not item.opportunity_kit_id and item.product_id:
-            difal = Decimal(str(getattr(item, "difal_unit", None) or 0.0))
-            st = Decimal(str(getattr(item, "icms_st_unit", None) or 0.0))
+            comp_item = calculate_product_cost_composition(
+                db,
+                str(item.product_id),
+                tenant_id,
+                "USO_CONSUMO",
+                sales_company_id=str(opportunity.company_id) if opportunity.company_id else None,
+                sales_budget_id=str(opportunity_id),
+                required_qty=float(item.quantidade or 1.0),
+            )
+            if comp_item:
+                difal = Decimal(str(comp_item.get("difal_unitario") or 0.0))
+                st = Decimal(str(comp_item.get("icms_st_final") or 0.0))
+                ipi = Decimal(str(comp_item.get("ipi_unitario") or 0.0))
+                frete = Decimal(str(comp_item.get("frete_cif_unitario") or 0.0))
+                is_erp_cov = bool(comp_item.get("is_inside_erp"))
+            else:
+                difal = Decimal(str(getattr(item, "difal_unit", None) or 0.0))
+                st = Decimal(str(getattr(item, "icms_st_unit", None) or 0.0))
+                ipi = Decimal(str(getattr(item, "ipi_unit", None) or 0.0))
+                frete = Decimal(str(getattr(item, "frete_unit", None) or 0.0))
+                is_erp_cov = False
             opp_product_taxes[item.product_id] = {
                 "difal": difal,
                 "st": st,
+                "ipi": ipi,
+                "frete": frete,
+                "is_inside_erp": is_erp_cov,
                 "source": "opportunity_item"
             }
 
     def get_purchase_tax_breakdown(prod_id, pb_item):
         tax_info = opp_product_taxes.get(prod_id)
+        if tax_info and tax_info.get("is_inside_erp"):
+            return Decimal("0.0"), Decimal("0.0"), Decimal("0.0")
+
         difal = Decimal("0.0")
         st = Decimal("0.0")
         ipi = Decimal("0.0")
@@ -2744,13 +3290,14 @@ def get_opportunity_dre(db: Session, tenant_id: str, opportunity_id: UUID, compa
         if tax_info:
             difal = tax_info["difal"]
             st = tax_info["st"]
+            ipi = tax_info.get("ipi", Decimal("0.0"))
         
         if difal == Decimal("0.0") and pb_item and pb_item.difal_unitario is not None and Decimal(str(pb_item.difal_unitario)) > Decimal("0.0"):
             difal = Decimal(str(pb_item.difal_unitario))
         if st == Decimal("0.0") and pb_item and pb_item.st_unitario is not None and Decimal(str(pb_item.st_unitario)) > Decimal("0.0"):
             st = Decimal(str(pb_item.st_unitario))
             
-        if pb_item and pb_item.ipi_valor is not None and Decimal(str(pb_item.ipi_valor)) > Decimal("0.0"):
+        if ipi == Decimal("0.0") and pb_item and pb_item.ipi_valor is not None and Decimal(str(pb_item.ipi_valor)) > Decimal("0.0"):
             pb_qty = Decimal(str(pb_item.quantidade)) if Decimal(str(pb_item.quantidade)) > Decimal("0.0") else Decimal("1.0")
             ipi = Decimal(str(pb_item.ipi_valor)) / pb_qty
             
@@ -2780,9 +3327,14 @@ def get_opportunity_dre(db: Session, tenant_id: str, opportunity_id: UUID, compa
                 p_uuid = UUID(p_id) if isinstance(p_id, str) else p_id
                 difal_val = Decimal(str(item_sum.get("difal_unitario") or 0.0))
                 st_val = Decimal(str(item_sum.get("icms_st_unitario") or 0.0))
+                ipi_val = Decimal(str(item_sum.get("ipi_unit") or 0.0))
+                frete_val = Decimal(str(item_sum.get("frete_cif_unit") or 0.0))
                 opp_product_taxes[p_uuid] = {
                     "difal": difal_val,
                     "st": st_val,
+                    "ipi": ipi_val,
+                    "frete": frete_val,
+                    "is_inside_erp": bool(difal_val == Decimal("0.0") and st_val == Decimal("0.0") and ipi_val == Decimal("0.0") and frete_val == Decimal("0.0")),
                     "source": "opportunity_kit"
                 }
         
@@ -2797,11 +3349,32 @@ def get_opportunity_dre(db: Session, tenant_id: str, opportunity_id: UUID, compa
         if qty == Decimal("0.0"):
             qty = Decimal("1.0")
         
+        sb_items_kit = [it for it in opportunity.items if it.opportunity_kit_id == kit.id] if is_express_sale else []
+        ri_items_kit = [ri for ri in opportunity.rental_items if ri.opportunity_kit_id == kit.id] if is_express_sale else []
+
+        express_venda_ratio = Decimal("1.0")
+        neg_venda_kit_total = Decimal("0.0")
+        if is_express_sale and sb_items_kit and kit.tipo_contrato in ["VENDA_EQUIPAMENTOS", "INSTALACAO"]:
+            neg_venda_kit_total = sum(Decimal(str(it.total_venda or 0.0)) for it in sb_items_kit)
+            base_kit_venda_unit = Decimal(str(
+                summary.get("faturamento_total_venda")
+                or summary.get("valor_mensal_locacao_base")
+                or summary.get("valor_mensal_kit")
+                or summary.get("venda_total")
+                or 0.0
+            ))
+            base_kit_venda_total = base_kit_venda_unit * qty
+            if base_kit_venda_total > Decimal("0.0"):
+                express_venda_ratio = neg_venda_kit_total / base_kit_venda_total
+
         # --- ENTRADAS ---
         if is_rental_opp:
             if kit.tipo_contrato in ["VENDA_EQUIPAMENTOS", "INSTALACAO"]:
-                vlr_instal_base = Decimal(str(summary.get("valor_mensal_locacao_base", 0) or summary.get("valor_mensal_kit", 0) or 0.0))
-                total_servicos += vlr_instal_base * qty
+                if is_express_sale and sb_items_kit:
+                    total_servicos += neg_venda_kit_total
+                else:
+                    vlr_instal_base = Decimal(str(summary.get("valor_mensal_locacao_base", 0) or summary.get("valor_mensal_kit", 0) or 0.0))
+                    total_servicos += vlr_instal_base * qty
                 
                 # Custos operacionais do kit de instalação (não multiplicados pelo prazo do contrato)
                 m_maint_residual = Decimal(str(summary.get("custo_operacional_mensal_kit") or 0.0))
@@ -2821,34 +3394,49 @@ def get_opportunity_dre(db: Session, tenant_id: str, opportunity_id: UUID, compa
                 vlr_recorrente_mensal = Decimal(str(summary.get("valor_mensal_locacao_base", 0) or 0)) + \
                                         Decimal(str(summary.get("manutencao_mensal", 0) or summary.get("vlt_manut", 0) or 0)) + \
                                         Decimal(str(summary.get("venda_unit_monitoramento", 0) or 0))
+                prazo_kit_rec = prazo_contrato
+                if is_express_sale and ri_items_kit:
+                    neg_mensal_sum = sum(Decimal(str(ri.valor_mensal or 0.0)) * Decimal(str(ri.quantidade or 1.0)) for ri in ri_items_kit)
+                    prazo_kit_rec = Decimal(str(ri_items_kit[0].prazo_contrato or kit.prazo_contrato_meses or prazo_contrato))
+                    if neg_mensal_sum > Decimal("0.0"):
+                        total_produtos += neg_mensal_sum * prazo_kit_rec
+                    else:
+                        total_produtos += vlr_recorrente_mensal * prazo_kit_rec * qty
+                else:
+                    total_produtos += vlr_recorrente_mensal * prazo_contrato * qty
+
                 vlr_instalacao = Decimal(str(summary.get("valor_venda_instalacao", 0) or summary.get("vlr_instal_calc", 0) or 0))
-                
-                total_produtos += vlr_recorrente_mensal * prazo_contrato * qty
                 total_servicos += vlr_instalacao * qty
                 
                 # Custos operacionais do kit de locação/comodato (multiplicados pelo prazo do contrato)
                 m_maint_residual = Decimal(str(summary.get("custo_operacional_mensal_kit") or 0.0))
-                maint_details["Manutenção"] += m_maint_residual * prazo_contrato * qty
+                maint_details["Manutenção"] += m_maint_residual * prazo_kit_rec * qty
                 if hasattr(kit, 'monthly_costs') and kit.monthly_costs:
                     for mcost in kit.monthly_costs:
                         m_val = Decimal(str(mcost.valor_unitario or 0.0)) * Decimal(str(mcost.quantidade or 1.0))
                         m_tipo = mcost.tipo_custo or "Operacional"
                         if m_tipo not in maint_details:
                             maint_details[m_tipo] = Decimal("0.0")
-                        maint_details[m_tipo] += m_val * prazo_contrato * qty
-                vlt_custo_op_manutencao += (m_maint_residual + Decimal(str(summary.get("custo_mensal_bloco_7") or 0.0))) * prazo_contrato * qty
-                vlt_custo_op_monitoramento += Decimal(str(summary.get("custo_monitoramento_unitario") or 0.0)) * prazo_contrato * qty
+                        maint_details[m_tipo] += m_val * prazo_kit_rec * qty
+                vlt_custo_op_manutencao += (m_maint_residual + Decimal(str(summary.get("custo_mensal_bloco_7") or 0.0))) * prazo_kit_rec * qty
+                vlt_custo_op_monitoramento += Decimal(str(summary.get("custo_monitoramento_unitario") or 0.0)) * prazo_kit_rec * qty
         else: # Standard sales/venda opportunity
             if kit.tipo_contrato in ["VENDA_EQUIPAMENTOS", "INSTALACAO"]:
                 prod_sum = sum(Decimal(str(item.get("venda_total_item", 0))) for item in fin["item_summaries"] if item.get("tipo_item") != "SERVICO")
                 serv_sum = sum(Decimal(str(item.get("venda_total_item", 0))) for item in fin["item_summaries"] if item.get("tipo_item") == "SERVICO")
-                
-                total_produtos += prod_sum * qty
-                
                 vlr_inst = Decimal(str(summary.get("valor_venda_instalacao", 0) or summary.get("vlr_instal_calc", 0) or 0))
                 vlr_manut = Decimal(str(summary.get("valor_venda_manutencao", 0) or summary.get("vlt_manut", 0) or 0))
-                
-                total_servicos += (serv_sum + vlr_inst + vlr_manut) * qty
+
+                if is_express_sale and sb_items_kit:
+                    base_parts_total = (prod_sum + serv_sum + vlr_inst + vlr_manut) * qty
+                    if base_parts_total > Decimal("0.0"):
+                        total_produtos += (prod_sum * qty) * (neg_venda_kit_total / base_parts_total)
+                        total_servicos += ((serv_sum + vlr_inst + vlr_manut) * qty) * (neg_venda_kit_total / base_parts_total)
+                    else:
+                        total_produtos += neg_venda_kit_total
+                else:
+                    total_produtos += prod_sum * qty
+                    total_servicos += (serv_sum + vlr_inst + vlr_manut) * qty
             else: # LOCACAO or COMODATO
                 prazo_mensalidades = Decimal(str(summary.get("prazo_mensalidades") or 0))
                 total_produtos += Decimal(str(summary.get("valor_mensal_locacao_base", 0) or 0)) * prazo_mensalidades * qty
@@ -2871,12 +3459,12 @@ def get_opportunity_dre(db: Session, tenant_id: str, opportunity_id: UUID, compa
         # --- SAÍDAS: Impostos de Venda ---
         if is_rental_opp:
             if kit.tipo_contrato in ["VENDA_EQUIPAMENTOS", "INSTALACAO"]:
-                vlt_pis_val = Decimal(str(summary.get("vlt_pis", 0) or 0)) * qty
-                vlt_cofins_val = Decimal(str(summary.get("vlt_cofins", 0) or 0)) * qty
-                vlt_csll_val = Decimal(str(summary.get("vlt_csll", 0) or 0)) * qty
-                vlt_irpj_val = Decimal(str(summary.get("vlt_irpj", 0) or 0)) * qty
-                vlt_icms_val = Decimal(str(summary.get("vlt_icms", 0) or 0)) * qty
-                vlt_iss_val = Decimal(str(summary.get("vlt_iss", 0) or 0)) * qty
+                vlt_pis_val = Decimal(str(summary.get("vlt_pis", 0) or 0)) * qty * express_venda_ratio
+                vlt_cofins_val = Decimal(str(summary.get("vlt_cofins", 0) or 0)) * qty * express_venda_ratio
+                vlt_csll_val = Decimal(str(summary.get("vlt_csll", 0) or 0)) * qty * express_venda_ratio
+                vlt_irpj_val = Decimal(str(summary.get("vlt_irpj", 0) or 0)) * qty * express_venda_ratio
+                vlt_icms_val = Decimal(str(summary.get("vlt_icms", 0) or 0)) * qty * express_venda_ratio
+                vlt_iss_val = Decimal(str(summary.get("vlt_iss", 0) or 0)) * qty * express_venda_ratio
                 
                 vlt_pis += vlt_pis_val
                 vlt_cofins += vlt_cofins_val
@@ -2895,12 +3483,12 @@ def get_opportunity_dre(db: Session, tenant_id: str, opportunity_id: UUID, compa
                 # Skip rental taxes here; calculated precisely at the end of the DRE function
                 pass
         else: # Standard sales/venda opportunity
-            vlt_pis_val = Decimal(str(summary.get("vlt_pis", 0) or 0)) * qty
-            vlt_cofins_val = Decimal(str(summary.get("vlt_cofins", 0) or 0)) * qty
-            vlt_csll_val = Decimal(str(summary.get("vlt_csll", 0) or 0)) * qty
-            vlt_irpj_val = Decimal(str(summary.get("vlt_irpj", 0) or 0)) * qty
-            vlt_icms_val = Decimal(str(summary.get("vlt_icms", 0) or 0)) * qty
-            vlt_iss_val = Decimal(str(summary.get("vlt_iss", 0) or 0)) * qty
+            vlt_pis_val = Decimal(str(summary.get("vlt_pis", 0) or 0)) * qty * express_venda_ratio
+            vlt_cofins_val = Decimal(str(summary.get("vlt_cofins", 0) or 0)) * qty * express_venda_ratio
+            vlt_csll_val = Decimal(str(summary.get("vlt_csll", 0) or 0)) * qty * express_venda_ratio
+            vlt_irpj_val = Decimal(str(summary.get("vlt_irpj", 0) or 0)) * qty * express_venda_ratio
+            vlt_icms_val = Decimal(str(summary.get("vlt_icms", 0) or 0)) * qty * express_venda_ratio
+            vlt_iss_val = Decimal(str(summary.get("vlt_iss", 0) or 0)) * qty * express_venda_ratio
             
             # Kit tax rates
             aliq_pis_dec = Decimal(str(kit.aliq_pis or 0.0)) / Decimal("100.0")
@@ -2910,7 +3498,7 @@ def get_opportunity_dre(db: Session, tenant_id: str, opportunity_id: UUID, compa
             aliq_iss_dec = Decimal(str(kit.aliq_iss or 0.0)) / Decimal("100.0")
             
             # Installation unit value
-            vlr_venda_inst = Decimal(str(summary.get("valor_venda_instalacao", 0) or 0))
+            vlr_venda_inst = Decimal(str(summary.get("valor_venda_instalacao", 0) or 0)) * express_venda_ratio
             
             # Calculate sales/non-installation portion (unit value)
             sale_pis_unit = max(Decimal("0.0"), (vlt_pis_val / qty) - (vlr_venda_inst * aliq_pis_dec))
@@ -2944,25 +3532,42 @@ def get_opportunity_dre(db: Session, tenant_id: str, opportunity_id: UUID, compa
             impostos_instalacao_iss += inst_iss_unit * qty
         
         # --- SAÍDAS: Despesas de Venda ---
-        vlt_frete += Decimal(str(summary.get("vlt_frete_venda", 0) or 0)) * qty
+        vlt_frete += Decimal(str(summary.get("vlt_frete_venda", 0) or 0)) * qty * express_venda_ratio
         if is_rental_opp:
             if kit.tipo_contrato in ["VENDA_EQUIPAMENTOS", "INSTALACAO"]:
-                vlt_comissao += Decimal(str(summary.get("vlt_comissao", 0) or 0)) * qty
-                vlt_dsr += Decimal(str(summary.get("vlt_comissao_dsr", 0) or 0)) * qty
-                vlt_fgts += Decimal(str(summary.get("vlt_comissao_fgts", 0) or 0)) * qty
-                vlt_inss += Decimal(str(summary.get("vlt_comissao_inss", 0) or 0)) * qty
-                vlt_demais += Decimal(str(summary.get("vlt_comissao_demais", 0) or 0)) * qty
-                vlt_despesa_operacional += Decimal(str(summary.get("vlt_despesa_operacional", 0) or 0)) * qty
-                vlt_despesas_adm += Decimal(str(summary.get("vlt_despesas_adm", 0) or 0)) * qty
+                if is_express_sale and sb_items_kit:
+                    vlt_comissao += sum(Decimal(str(it.comissao_unit or 0)) * Decimal(str(it.quantidade or 1)) for it in sb_items_kit)
+                    vlt_dsr += sum(Decimal(str(getattr(it, "dsr_unit", 0) or 0)) * Decimal(str(it.quantidade or 1)) for it in sb_items_kit)
+                    vlt_fgts += sum(Decimal(str(getattr(it, "fgts_unit", 0) or 0)) * Decimal(str(it.quantidade or 1)) for it in sb_items_kit)
+                    vlt_inss += sum(Decimal(str(getattr(it, "inss_unit", 0) or 0)) * Decimal(str(it.quantidade or 1)) for it in sb_items_kit)
+                    vlt_demais += sum(Decimal(str(getattr(it, "demais_incidencias_unit", 0) or 0)) * Decimal(str(it.quantidade or 1)) for it in sb_items_kit)
+                    vlt_despesa_operacional += sum(Decimal(str(getattr(it, "despesa_operacional_unit", 0) or 0)) * Decimal(str(it.quantidade or 1)) for it in sb_items_kit)
+                    vlt_despesas_adm += Decimal(str(summary.get("vlt_despesas_adm", 0) or 0)) * qty * express_venda_ratio
+                else:
+                    vlt_comissao += Decimal(str(summary.get("vlt_comissao", 0) or 0)) * qty
+                    vlt_dsr += Decimal(str(summary.get("vlt_comissao_dsr", 0) or 0)) * qty
+                    vlt_fgts += Decimal(str(summary.get("vlt_comissao_fgts", 0) or 0)) * qty
+                    vlt_inss += Decimal(str(summary.get("vlt_comissao_inss", 0) or 0)) * qty
+                    vlt_demais += Decimal(str(summary.get("vlt_comissao_demais", 0) or 0)) * qty
+                    vlt_despesa_operacional += Decimal(str(summary.get("vlt_despesa_operacional", 0) or 0)) * qty
+                    vlt_despesas_adm += Decimal(str(summary.get("vlt_despesas_adm", 0) or 0)) * qty
             else:
                 # Commission and Despesa Operacional are upfront Capex and do not repeat monthly
                 ri_match = next((ri for ri in getattr(opportunity, "rental_items", []) if ri.opportunity_kit_id == kit.id), None)
-                item_liq_com = ri_match.kit_comissao if (ri_match and ri_match.kit_comissao is not None) else (ri_match.comissao_mensal if (ri_match and ri_match.comissao_mensal is not None) else Decimal(str(summary.get("valor_comissao_locacao") or summary.get("vlt_comissao") or 0)))
-                item_dsr = ri_match.dsr_mensal if (ri_match and ri_match.dsr_mensal is not None and ri_match.dsr_mensal > 0) else Decimal(str(summary.get("vlt_comissao_dsr") or summary.get("vlt_comissao_dsr_loc") or 0))
-                item_fgts = ri_match.fgts_mensal if (ri_match and ri_match.fgts_mensal is not None and ri_match.fgts_mensal > 0) else Decimal(str(summary.get("vlt_comissao_fgts") or summary.get("vlt_comissao_fgts_loc") or 0))
-                item_inss = ri_match.inss_mensal if (ri_match and ri_match.inss_mensal is not None and ri_match.inss_mensal > 0) else Decimal(str(summary.get("vlt_comissao_inss") or summary.get("vlt_comissao_inss_loc") or 0))
-                item_demais = ri_match.demais_incidencias_mensal if (ri_match and ri_match.demais_incidencias_mensal is not None and ri_match.demais_incidencias_mensal > 0) else Decimal(str(summary.get("vlt_comissao_demais") or summary.get("vlt_comissao_demais_loc") or 0))
-                item_desp_op = ri_match.despesa_operacional_mensal if (ri_match and ri_match.despesa_operacional_mensal is not None and ri_match.despesa_operacional_mensal > 0) else Decimal(str(summary.get("vlt_despesa_operacional") or summary.get("valor_despesa_operacional_loc") or 0))
+                if is_express_sale and ri_match:
+                    item_liq_com = ri_match.comissao_mensal if ri_match.comissao_mensal is not None else Decimal("0.0")
+                    item_dsr = ri_match.dsr_mensal if ri_match.dsr_mensal is not None else Decimal("0.0")
+                    item_fgts = ri_match.fgts_mensal if ri_match.fgts_mensal is not None else Decimal("0.0")
+                    item_inss = ri_match.inss_mensal if ri_match.inss_mensal is not None else Decimal("0.0")
+                    item_demais = ri_match.demais_incidencias_mensal if ri_match.demais_incidencias_mensal is not None else Decimal("0.0")
+                    item_desp_op = ri_match.despesa_operacional_mensal if ri_match.despesa_operacional_mensal is not None else Decimal("0.0")
+                else:
+                    item_liq_com = ri_match.kit_comissao if (ri_match and ri_match.kit_comissao is not None) else (ri_match.comissao_mensal if (ri_match and ri_match.comissao_mensal is not None) else Decimal(str(summary.get("valor_comissao_locacao") or summary.get("vlt_comissao") or 0)))
+                    item_dsr = ri_match.dsr_mensal if (ri_match and ri_match.dsr_mensal is not None and ri_match.dsr_mensal > 0) else Decimal(str(summary.get("vlt_comissao_dsr") or summary.get("vlt_comissao_dsr_loc") or 0))
+                    item_fgts = ri_match.fgts_mensal if (ri_match and ri_match.fgts_mensal is not None and ri_match.fgts_mensal > 0) else Decimal(str(summary.get("vlt_comissao_fgts") or summary.get("vlt_comissao_fgts_loc") or 0))
+                    item_inss = ri_match.inss_mensal if (ri_match and ri_match.inss_mensal is not None and ri_match.inss_mensal > 0) else Decimal(str(summary.get("vlt_comissao_inss") or summary.get("vlt_comissao_inss_loc") or 0))
+                    item_demais = ri_match.demais_incidencias_mensal if (ri_match and ri_match.demais_incidencias_mensal is not None and ri_match.demais_incidencias_mensal > 0) else Decimal(str(summary.get("vlt_comissao_demais") or summary.get("vlt_comissao_demais_loc") or 0))
+                    item_desp_op = ri_match.despesa_operacional_mensal if (ri_match and ri_match.despesa_operacional_mensal is not None and ri_match.despesa_operacional_mensal > 0) else Decimal(str(summary.get("vlt_despesa_operacional") or summary.get("valor_despesa_operacional_loc") or 0))
 
                 vlt_comissao += Decimal(str(item_liq_com)) * qty
                 vlt_dsr += Decimal(str(item_dsr)) * qty
@@ -2971,23 +3576,39 @@ def get_opportunity_dre(db: Session, tenant_id: str, opportunity_id: UUID, compa
                 vlt_demais += Decimal(str(item_demais)) * qty
                 vlt_despesa_operacional += Decimal(str(item_desp_op)) * qty
                 # Administrative expenses are recurring and repeat monthly
-                vlt_despesas_adm += Decimal(str(summary.get("vlt_despesas_adm", 0) or 0)) * prazo_contrato * qty
+                prazo_adm = Decimal(str(ri_match.prazo_contrato or kit.prazo_contrato_meses or prazo_contrato)) if (is_express_sale and ri_match) else prazo_contrato
+                vlt_despesas_adm += Decimal(str(summary.get("vlt_despesas_adm", 0) or 0)) * prazo_adm * qty
         else:
-            vlt_comissao += Decimal(str(summary.get("vlt_comissao", 0) or 0)) * qty
-            vlt_dsr += Decimal(str(summary.get("vlt_comissao_dsr", 0) or 0)) * qty
-            vlt_fgts += Decimal(str(summary.get("vlt_comissao_fgts", 0) or 0)) * qty
-            vlt_inss += Decimal(str(summary.get("vlt_comissao_inss", 0) or 0)) * qty
-            vlt_demais += Decimal(str(summary.get("vlt_comissao_demais", 0) or 0)) * qty
-            vlt_despesa_operacional += Decimal(str(summary.get("vlt_despesa_operacional", 0) or 0)) * qty
-            vlt_despesas_adm += Decimal(str(summary.get("vlt_despesas_adm", 0) or 0)) * qty
+            if is_express_sale and sb_items_kit:
+                vlt_comissao += sum(Decimal(str(it.comissao_unit or 0)) * Decimal(str(it.quantidade or 1)) for it in sb_items_kit)
+                vlt_dsr += sum(Decimal(str(getattr(it, "dsr_unit", 0) or 0)) * Decimal(str(it.quantidade or 1)) for it in sb_items_kit)
+                vlt_fgts += sum(Decimal(str(getattr(it, "fgts_unit", 0) or 0)) * Decimal(str(it.quantidade or 1)) for it in sb_items_kit)
+                vlt_inss += sum(Decimal(str(getattr(it, "inss_unit", 0) or 0)) * Decimal(str(it.quantidade or 1)) for it in sb_items_kit)
+                vlt_demais += sum(Decimal(str(getattr(it, "demais_incidencias_unit", 0) or 0)) * Decimal(str(it.quantidade or 1)) for it in sb_items_kit)
+                vlt_despesa_operacional += sum(Decimal(str(getattr(it, "despesa_operacional_unit", 0) or 0)) * Decimal(str(it.quantidade or 1)) for it in sb_items_kit)
+                vlt_despesas_adm += Decimal(str(summary.get("vlt_despesas_adm", 0) or 0)) * qty * express_venda_ratio
+            else:
+                vlt_comissao += Decimal(str(summary.get("vlt_comissao", 0) or 0)) * qty
+                vlt_dsr += Decimal(str(summary.get("vlt_comissao_dsr", 0) or 0)) * qty
+                vlt_fgts += Decimal(str(summary.get("vlt_comissao_fgts", 0) or 0)) * qty
+                vlt_inss += Decimal(str(summary.get("vlt_comissao_inss", 0) or 0)) * qty
+                vlt_demais += Decimal(str(summary.get("vlt_comissao_demais", 0) or 0)) * qty
+                vlt_despesa_operacional += Decimal(str(summary.get("vlt_despesa_operacional", 0) or 0)) * qty
+                vlt_despesas_adm += Decimal(str(summary.get("vlt_despesas_adm", 0) or 0)) * qty
         
-        total_venda += (Decimal(str(summary.get("faturamento_total_venda") or summary.get("venda_total") or 0)) *
-                        (prazo_contrato if (is_rental_opp and kit.tipo_contrato not in ["VENDA_EQUIPAMENTOS", "INSTALACAO"]) else Decimal("1.0")) *
-                        qty)
+        if is_express_sale and sb_items_kit and kit.tipo_contrato in ["VENDA_EQUIPAMENTOS", "INSTALACAO"]:
+            total_venda += neg_venda_kit_total
+        else:
+            total_venda += (Decimal(str(summary.get("faturamento_total_venda") or summary.get("venda_total") or 0)) *
+                            (prazo_contrato if (is_rental_opp and kit.tipo_contrato not in ["VENDA_EQUIPAMENTOS", "INSTALACAO"]) else Decimal("1.0")) *
+                            qty)
 
         # Accumulate for dynamic MKP calculation
         if not is_rental_opp or kit.tipo_contrato in ["VENDA_EQUIPAMENTOS", "INSTALACAO"]:
-            venda_oportunidade_total_venda += Decimal(str(summary.get("faturamento_total_venda") or summary.get("venda_total") or 0.0)) * qty
+            if is_express_sale and sb_items_kit:
+                venda_oportunidade_total_venda += neg_venda_kit_total
+            else:
+                venda_oportunidade_total_venda += Decimal(str(summary.get("faturamento_total_venda") or summary.get("venda_total") or 0.0)) * qty
             custo_kit_com_servicos = Decimal(str(summary.get("custo_aquisicao_total") or summary.get("custo_total") or 0.0)) + vlr_instal_calc + vlt_manut
             venda_oportunidade_total_custo += custo_kit_com_servicos * qty
 
@@ -3031,6 +3652,14 @@ def get_opportunity_dre(db: Session, tenant_id: str, opportunity_id: UUID, compa
                                 pb = db.query(PurchaseBudget).filter(PurchaseBudget.id == ref_id).first()
                                 if pb:
                                     sup_name = pb.supplier_nome_fantasia
+                            if not sup_name and product.fornecedor_ultimo_preco:
+                                sup_name = product.fornecedor_ultimo_preco.nome_fantasia or product.fornecedor_ultimo_preco.razao_social
+                            if not sup_name and (
+                                product.inside_cached_custo is not None
+                                or product.codigo_service is not None
+                                or (hasattr(product, "inside_stocks") and product.inside_stocks)
+                            ):
+                                sup_name = "Estoque Interno (Inside ERP)"
                     if not sup_name:
                         sup_name = "Não Cadastrado"
                     
@@ -3065,13 +3694,27 @@ def get_opportunity_dre(db: Session, tenant_id: str, opportunity_id: UUID, compa
                     pb_item = next((pbi for pbi in pb.items if pbi.product_id == p_uuid), None)
                     if pb_item:
                         break
+                if not pb_item:
+                    from src.modules.purchase_budgets.models import PurchaseBudgetItem
+                    pb_item = db.query(PurchaseBudgetItem).join(PurchaseBudget).filter(
+                        PurchaseBudgetItem.product_id == p_uuid,
+                        PurchaseBudget.tenant_id == tenant_id,
+                    ).order_by(PurchaseBudget.validade.desc().nullslast(), PurchaseBudget.data_orcamento.desc()).first()
+                    if pb_item and pb_item.budget and sup_name == "Não Cadastrado":
+                        sup_name = pb_item.budget.supplier_nome_fantasia or "Não Cadastrado"
                         
                 difal_val, st_val, ipi_val = get_purchase_tax_breakdown(p_uuid, pb_item)
                 cost_total = Decimal(str(getattr(item, 'custo_total_aquisicao', None) or getattr(item, 'custo_unit_base', Decimal("0.0")))) * item_qty
                 tax_total = (difal_val + st_val + ipi_val) * item_qty
                 
                 # Subtrair frete de compra de base_forn_total para não duplicar, pois cost_total já engloba o frete
-                frete_compra_unit = Decimal(str(pb_item.frete_valor)) / Decimal(str(pb_item.quantidade)) if (pb_item and pb_item.frete_valor and pb_item.quantidade > 0) else Decimal("0.0")
+                tax_info_direct = opp_product_taxes.get(p_uuid) or {}
+                if tax_info_direct.get("is_inside_erp"):
+                    frete_compra_unit = Decimal("0.0")
+                elif tax_info_direct.get("frete") is not None and tax_info_direct.get("frete") > Decimal("0.0"):
+                    frete_compra_unit = Decimal(str(tax_info_direct["frete"]))
+                else:
+                    frete_compra_unit = Decimal(str(pb_item.frete_valor)) / Decimal(str(pb_item.quantidade)) if (pb_item and pb_item.frete_valor and pb_item.quantidade > 0) else Decimal("0.0")
                 frete_total = frete_compra_unit * item_qty
                 base_forn_total = cost_total - tax_total - frete_total
                 total_frete_compra += frete_total
@@ -3164,13 +3807,27 @@ def get_opportunity_dre(db: Session, tenant_id: str, opportunity_id: UUID, compa
                     pb_item = next((pbi for pbi in pb.items if pbi.product_id == p_uuid), None)
                     if pb_item:
                         break
+                if not pb_item:
+                    from src.modules.purchase_budgets.models import PurchaseBudgetItem
+                    pb_item = db.query(PurchaseBudgetItem).join(PurchaseBudget).filter(
+                        PurchaseBudgetItem.product_id == p_uuid,
+                        PurchaseBudget.tenant_id == tenant_id,
+                    ).order_by(PurchaseBudget.validade.desc().nullslast(), PurchaseBudget.data_orcamento.desc()).first()
+                    if pb_item and pb_item.budget and sup_name == "Não Cadastrado":
+                        sup_name = pb_item.budget.supplier_nome_fantasia or "Não Cadastrado"
                         
                 difal_val, st_val, ipi_val = get_purchase_tax_breakdown(p_uuid, pb_item)
                 cost_total = Decimal(str(getattr(ri, 'custo_total_aquisicao', None) or getattr(ri, 'custo_aquisicao_unit', Decimal("0.0")))) * qty
                 tax_total = (difal_val + st_val + ipi_val) * qty
                 
                 # Subtrair frete de compra de base_forn_total para não duplicar, pois cost_total já engloba o frete
-                frete_compra_unit = Decimal(str(pb_item.frete_valor)) / Decimal(str(pb_item.quantidade)) if (pb_item and pb_item.frete_valor and pb_item.quantidade > 0) else Decimal("0.0")
+                tax_info_rental = opp_product_taxes.get(p_uuid) or {}
+                if tax_info_rental.get("is_inside_erp"):
+                    frete_compra_unit = Decimal("0.0")
+                elif tax_info_rental.get("frete") is not None and tax_info_rental.get("frete") > Decimal("0.0"):
+                    frete_compra_unit = Decimal(str(tax_info_rental["frete"]))
+                else:
+                    frete_compra_unit = Decimal(str(pb_item.frete_valor)) / Decimal(str(pb_item.quantidade)) if (pb_item and pb_item.frete_valor and pb_item.quantidade > 0) else Decimal("0.0")
                 frete_total = frete_compra_unit * qty
                 base_forn_total = cost_total - tax_total - frete_total
                 total_frete_compra += frete_total
@@ -3213,11 +3870,12 @@ def get_opportunity_dre(db: Session, tenant_id: str, opportunity_id: UUID, compa
         # Determine tax rates based on the first item
         first_rental_item = opportunity.rental_items[0] if opportunity.rental_items else None
         if first_rental_item and first_rental_item.opportunity_kit_id:
-            aliq_pis_rental = Decimal(str(first_rental_item.kit_pis or 0.0))
-            aliq_cofins_rental = Decimal(str(first_rental_item.kit_cofins or 0.0))
-            aliq_csll_rental = Decimal(str(first_rental_item.kit_csll or 0.0))
-            aliq_irpj_rental = Decimal(str(first_rental_item.kit_irpj or 0.0))
-            aliq_iss_rental = Decimal(str(first_rental_item.kit_iss or 0.0))
+            first_rkit = next((k for k in kits if k.id == first_rental_item.opportunity_kit_id), None)
+            aliq_pis_rental = Decimal(str(first_rental_item.kit_pis if first_rental_item.kit_pis is not None else (first_rkit.aliq_pis if first_rkit else 0.0) or 0.0))
+            aliq_cofins_rental = Decimal(str(first_rental_item.kit_cofins if first_rental_item.kit_cofins is not None else (first_rkit.aliq_cofins if first_rkit else 0.0) or 0.0))
+            aliq_csll_rental = Decimal(str(first_rental_item.kit_csll if first_rental_item.kit_csll is not None else (first_rkit.aliq_csll if first_rkit else 0.0) or 0.0))
+            aliq_irpj_rental = Decimal(str(first_rental_item.kit_irpj if first_rental_item.kit_irpj is not None else (first_rkit.aliq_irpj if first_rkit else 0.0) or 0.0))
+            aliq_iss_rental = Decimal(str(first_rental_item.kit_iss if first_rental_item.kit_iss is not None else (first_rkit.aliq_iss if first_rkit else 0.0) or 0.0))
         else:
             aliq_pis_rental = Decimal(str(opportunity.perc_pis_rental or 0.0))
             aliq_cofins_rental = Decimal(str(opportunity.perc_cofins_rental or 0.0))
@@ -3242,15 +3900,17 @@ def get_opportunity_dre(db: Session, tenant_id: str, opportunity_id: UUID, compa
                 
             faturamento = Decimal(str(item.valor_mensal or getattr(item, "kit_valor_mensal", 0.0) or 0.0)) * q
             if item.opportunity_kit_id:
-                mon = Decimal(str(item.kit_venda_unit_monitoramento or 0.0)) * q
-                man = Decimal(str(item.kit_vlt_manut or item.manutencao_locacao or 0.0)) * q
+                rkit = next((k for k in kits if k.id == item.opportunity_kit_id), None)
+                kf_sum = (kits_financials.get(item.opportunity_kit_id) or {}).get("summary", {})
+                mon = Decimal(str(item.kit_venda_unit_monitoramento if item.kit_venda_unit_monitoramento is not None else (kf_sum.get("venda_unit_monitoramento") or 0.0))) * q
+                man = Decimal(str(item.kit_vlt_manut if item.kit_vlt_manut is not None else (item.manutencao_locacao or kf_sum.get("vlt_manut") or 0.0))) * q
                 loc = faturamento - man - mon
-                rate_pis = Decimal(str(item.kit_pis or 0.0))
-                rate_cofins = Decimal(str(item.kit_cofins or 0.0))
-                rate_csll = Decimal(str(item.kit_csll or 0.0))
-                rate_irpj = Decimal(str(item.kit_irpj or 0.0))
-                rate_iss = Decimal(str(item.kit_iss or 0.0))
-                is_sep = bool(item.kit_faturamento_separado)
+                rate_pis = Decimal(str(item.kit_pis if item.kit_pis is not None else (rkit.aliq_pis if rkit else 0.0) or 0.0))
+                rate_cofins = Decimal(str(item.kit_cofins if item.kit_cofins is not None else (rkit.aliq_cofins if rkit else 0.0) or 0.0))
+                rate_csll = Decimal(str(item.kit_csll if item.kit_csll is not None else (rkit.aliq_csll if rkit else 0.0) or 0.0))
+                rate_irpj = Decimal(str(item.kit_irpj if item.kit_irpj is not None else (rkit.aliq_irpj if rkit else 0.0) or 0.0))
+                rate_iss = Decimal(str(item.kit_iss if item.kit_iss is not None else (rkit.aliq_iss if rkit else 0.0) or 0.0))
+                is_sep = bool(item.kit_faturamento_separado if item.kit_faturamento_separado is not None else (getattr(rkit, "faturamento_separado", False) if rkit else False))
             else:
                 mon = Decimal("0.0")
                 man = Decimal("0.0")
@@ -3266,7 +3926,10 @@ def get_opportunity_dre(db: Session, tenant_id: str, opportunity_id: UUID, compa
             
             def calc_tax(is_iss: bool, rate: Decimal):
                 if rate <= 0: return Decimal("0.0")
-                if is_iss and not is_com: return Decimal("0.0")
+                if is_iss and not is_com:
+                    if is_express_sale and is_sep and (man + mon) > Decimal("0.0"):
+                        return (man + mon) * (rate / Decimal("100.0"))
+                    return Decimal("0.0")
                 if not is_sep: return (loc + man + mon) * (rate / Decimal("100.0"))
                 if is_iss: return (man + mon) * (rate / Decimal("100.0"))
                 return (loc + man + mon) * (rate / Decimal("100.0"))
@@ -3286,6 +3949,8 @@ def get_opportunity_dre(db: Session, tenant_id: str, opportunity_id: UUID, compa
                     kit_financials_summary = kf["summary"]
                     
             impostos = Decimal(str(item.impostos_mensal or 0.0)) * q
+            if impostos <= Decimal("0.0") and is_express_sale and total_calc > Decimal("0.0"):
+                impostos = total_calc
                 
             ratio = impostos / total_calc if total_calc > 0 else Decimal("1.0")
             
@@ -3592,7 +4257,7 @@ def get_opportunity_dre(db: Session, tenant_id: str, opportunity_id: UUID, compa
 
     return {
         "header": {
-            "cliente_nome": customer.nome_fantasia or customer.razao_social if customer else "Não informado",
+            "cliente_nome": (customer.nome_fantasia or customer.razao_social) if customer else (opportunity.cliente_nome_avulso or "Não informado"),
             "cidade": cidade,
             "estado": estado,
             "vendedor_nome": vendedor_nome,
@@ -3600,9 +4265,12 @@ def get_opportunity_dre(db: Session, tenant_id: str, opportunity_id: UUID, compa
             "numero_oportunidade": opportunity.numero_orcamento or "Sem número",
             "data_fechamento": data_fechamento,
             "is_rental": is_rental,
+            "is_express": is_express_sale,
             "has_venda": len(opportunity.items) > 0,
             "has_locacao": len(opportunity.rental_items) > 0,
             "prazo_contrato_meses": opportunity.prazo_contrato_meses,
+            "mensalidade_recorrente": float(round(loc_mensal_rec, 2)),
+            "valor_venda_unica": float(round(total_servicos if is_rental_opp else (total_produtos + total_servicos), 2)),
             "venda_markup_produtos": float(round(venda_markup, 4)),
             "investimento_total": float(round(investimento_total, 2)),
             "custo_total_projeto": float(round(total_saidas, 2)),

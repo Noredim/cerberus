@@ -26,6 +26,7 @@ interface User {
     tenant_id: string;
     is_active: boolean;
     is_lead_admin?: boolean;
+    is_analista_cadastro?: boolean;
     roles: string[];
     companies: string[];
 }
@@ -71,7 +72,7 @@ interface Company {
 const UserPanel: React.FC<UserPanelProps> = ({ isOpen, onClose, userData, onSuccess }) => {
     const isEditing = !!userData;
     const [formData, setFormData] = useState({
-        name: '', email: '', password: '', role: 'ADMIN', is_active: true, is_lead_admin: false, companies: [] as string[]
+        name: '', email: '', password: '', role: 'ADMIN', is_active: true, is_lead_admin: false, is_analista_cadastro: false, companies: [] as string[]
     });
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -98,10 +99,11 @@ const UserPanel: React.FC<UserPanelProps> = ({ isOpen, onClose, userData, onSucc
                 role: userData.roles?.[0] || 'ADMIN',
                 is_active: userData.is_active ?? true,
                 is_lead_admin: !!userData.is_lead_admin,
+                is_analista_cadastro: !!userData.is_analista_cadastro,
                 companies: userData.companies || [],
             });
         } else {
-            setFormData({ name: '', email: '', password: '', role: 'ADMIN', is_active: true, is_lead_admin: false, companies: allCompanies.map(c => c.id) });
+            setFormData({ name: '', email: '', password: '', role: 'ADMIN', is_active: true, is_lead_admin: false, is_analista_cadastro: false, companies: allCompanies.map(c => c.id) });
         }
         setError(null);
     }, [userData, isOpen]);
@@ -118,6 +120,7 @@ const UserPanel: React.FC<UserPanelProps> = ({ isOpen, onClose, userData, onSucc
                     roles: [formData.role],
                     is_active: formData.is_active,
                     is_lead_admin: formData.is_lead_admin,
+                    is_analista_cadastro: formData.is_analista_cadastro,
                     companies: formData.companies,
                 });
             } else {
@@ -128,6 +131,7 @@ const UserPanel: React.FC<UserPanelProps> = ({ isOpen, onClose, userData, onSucc
                     password: formData.password,
                     role: formData.role,
                     is_lead_admin: formData.is_lead_admin,
+                    is_analista_cadastro: formData.is_analista_cadastro,
                     companies: formData.companies
                 });
             }
@@ -243,7 +247,7 @@ const UserPanel: React.FC<UserPanelProps> = ({ isOpen, onClose, userData, onSucc
                                 </p>
                             </div>
 
-                            <div className="pt-2 border-t border-border-subtle">
+                            <div className="pt-2 border-t border-border-subtle space-y-3">
                                 <label className="flex items-start gap-2.5 cursor-pointer select-none">
                                     <input
                                         type="checkbox"
@@ -256,6 +260,22 @@ const UserPanel: React.FC<UserPanelProps> = ({ isOpen, onClose, userData, onSucc
                                         <span className="text-xs font-semibold text-text-primary block">ADM de Leads</span>
                                         <span className="text-[11px] text-text-muted block leading-tight">
                                             Permite visualizar todos os leads e alterar o consultor responsável mesmo após o lead já ter sido assumido.
+                                        </span>
+                                    </div>
+                                </label>
+
+                                <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                                    <input
+                                        type="checkbox"
+                                        id="is_analista_cadastro_panel"
+                                        checked={formData.is_analista_cadastro}
+                                        onChange={e => setFormData({ ...formData, is_analista_cadastro: e.target.checked })}
+                                        className="mt-0.5 rounded border-border-subtle text-brand-primary focus:ring-brand-primary h-4 w-4"
+                                    />
+                                    <div>
+                                        <span className="text-xs font-semibold text-text-primary block">Analista de Cadastro</span>
+                                        <span className="text-[11px] text-text-muted block leading-tight">
+                                            Habilita acesso à tela Comercial → Análise de Cliente, recebimento de e-mails de fichas preenchidas e confirmação/recusa documental.
                                         </span>
                                     </div>
                                 </label>
@@ -307,7 +327,7 @@ const UsersList: React.FC = () => {
     const [editingUser, setEditingUser] = useState<User | null>(null);
     const [openDropdown, setOpenDropdown] = useState<string | null>(null);
     const [changingPasswordUser, setChangingPasswordUser] = useState<User | null>(null);
-    const { user: currentUser } = useAuth();
+    const { user: currentUser, refreshUser } = useAuth();
     const isCurrentUserAdmin = currentUser?.roles?.includes('ADMIN');
 
     const fetchUsers = async () => {
@@ -315,6 +335,7 @@ const UsersList: React.FC = () => {
         try {
             const response = await api.get(`/users?search=${search}`);
             setUsers(response.data);
+            await refreshUser();
         } catch {
             setUsers([]);
         } finally {
@@ -442,9 +463,15 @@ const UsersList: React.FC = () => {
                                                         </span>
                                                     ))}
                                                     {user.is_lead_admin && (
-                                                        <span className="flex items-center gap-1 text-[10px] font-bold px-2 py-1 rounded-md bg-indigo-500/10 text-indigo-400 border border-indigo-500/20" title="Administrador de Leads">
-                                                            <Shield className="w-3 h-3 text-indigo-400" />
+                                                        <span className="flex items-center gap-1 text-[10px] font-bold px-2 py-1 rounded-md bg-sky-500/10 text-sky-600 dark:text-sky-400 border border-sky-500/20" title="Administrador de Leads">
+                                                            <Shield className="w-3 h-3 text-sky-500" />
                                                             ADM LEADS
+                                                        </span>
+                                                    )}
+                                                    {user.is_analista_cadastro && (
+                                                        <span className="flex items-center gap-1 text-[10px] font-bold px-2 py-1 rounded-md bg-teal-500/10 text-teal-600 dark:text-teal-400 border border-teal-500/20" title="Analista de Cadastro (Análise Documental)">
+                                                            <Shield className="w-3 h-3 text-teal-500" />
+                                                            ANALISTA DE CADASTRO
                                                         </span>
                                                     )}
                                                 </div>

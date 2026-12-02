@@ -511,22 +511,24 @@ const DocumentTemplateForm: React.FC = () => {
     const handlePrintPDF = () => {
         const printWindow = window.open('', '_blank');
         if (!printWindow) return;
-        const fullContent = renderPreviewHTML();
+        const fullContent = renderedHtml ? resolveHtmlMediaUrls(renderedHtml) : renderPreviewHTML();
+        const hasCoverPage = fullContent.includes('proposal-cover-page');
         printWindow.document.write(`
             <!DOCTYPE html>
             <html>
             <head>
                 <title>${nome || 'Modelo_Documento'}</title>
                 <style>
-                    @page { size: A4; margin: 3cm 2cm 2.5cm 2cm; }
+                    @page { size: A4; margin: 15mm 15mm 15mm 15mm; }
+                    ${hasCoverPage ? '@page :first { size: A4 portrait; margin: 0mm !important; }' : ''}
                     body { margin: 0; padding: 0; font-family: sans-serif; background: #fff; }
-                    .document-body-container { padding-top: 3cm !important; padding-bottom: 2.5cm !important; padding-left: 2cm !important; padding-right: 2cm !important; display: block; width: 100%; min-height: 297mm; box-sizing: border-box; }
-                    .document-body-container.has-letterhead, .letterhead-wrapper .document-body-container { padding-top: 0.2cm !important; }
+                    .document-body-container { display: block; width: 100%; box-sizing: border-box; }
                     p { margin-top: 0; margin-bottom: 0.6em; }
                     .footer, [class*="footer"], footer { margin-top: auto; }
                     @media print {
-                        body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-                        @page { margin: 3cm 2cm 2.5cm 2cm; }
+                        html, body { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+                        @page { size: A4; margin: 15mm 15mm 15mm 15mm; }
+                        ${hasCoverPage ? '@page :first { size: A4 portrait; margin: 0mm !important; }' : ''}
                     }
                 </style>
             </head>
@@ -1258,18 +1260,17 @@ const DocumentTemplateForm: React.FC = () => {
                                             <head>
                                                 <meta charset="utf-8">
                                                 <style>
-                                                    @page { size: A4; margin: 3cm 2cm 2.5cm 2cm; }
+                                                    @page { size: A4; margin: 15mm 15mm 15mm 15mm; }
+                                                    ${renderedHtml.includes('proposal-cover-page') ? '@page :first { size: A4 portrait; margin: 0mm !important; }' : ''}
                                                     html, body { margin: 0; padding: 0; background-color: white; color: #1e293b; font-family: 'Inter', system-ui, -apple-system, sans-serif; line-height: 1.6; font-size: 13px; }
-                                                    .document-body-container { padding-top: 3cm !important; padding-bottom: 2.5cm !important; padding-left: 2cm !important; padding-right: 2cm !important; box-sizing: border-box; display: block; width: 100%; min-height: 297mm; position: relative; }
-                                                    .document-body-container.has-letterhead, .letterhead-wrapper .document-body-container { padding-top: 0.2cm !important; }
+                                                    .document-body-container { padding: 15mm; box-sizing: border-box; display: block; width: 100%; position: relative; }
+                                                    .has-letterhead .document-body-container, .document-body-container.has-letterhead, .letterhead-wrapper .document-body-container { padding: 0 !important; }
+                                                    .has-letterhead { padding: 12mm 15mm; box-sizing: border-box; }
                                                     p { margin-top: 0; margin-bottom: 0.6em; }
                                                     h1, h2, h3, h4 { color: #0f172a; margin-top: 1.2em; margin-bottom: 0.4em; }
-                                                    table { width: 100%; border-collapse: collapse; margin: 15px 0; }
-                                                    th, td { border: 1px solid #cbd5e1; padding: 8px 12px; text-align: left; }
-                                                    th { background-color: #f8fafc; font-weight: 600; color: #334155; }
                                                     @media print {
-                                                        body { background-color: white; color: black; }
-                                                        @page { margin: 3cm 2cm 2.5cm 2cm; }
+                                                        body { background-color: white; color: black; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+                                                        .has-letterhead { padding: 0 !important; }
                                                     }
                                                 </style>
                                             </head>

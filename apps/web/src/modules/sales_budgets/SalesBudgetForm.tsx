@@ -38,6 +38,8 @@ interface CostComposition {
   custo_unit_final: number;
   icms_abatido?: number;
   perfil_st_ativo?: boolean;
+  is_inside_erp?: boolean;
+  saldo_erp?: number;
 }
 
 interface FormaPagamentoParcela {
@@ -728,6 +730,41 @@ export function SalesBudgetForm() {
   const [generatingProposal, setGeneratingProposal] = useState(false);
   const [noDocumentRuleModalOpen, setNoDocumentRuleModalOpen] = useState(false);
   const [proposalCustomGroupings, setProposalCustomGroupings] = useState<ProposalKitGroup[]>([]);
+  const [stockValidation, setStockValidation] = useState<{
+    is_valid: boolean;
+    is_blocking?: boolean;
+    team_uses_only_erp?: boolean;
+    total_products_checked: number;
+    pending_count: number;
+    blocking_message: string | null;
+    products: Array<{
+      product_id: string;
+      codigo: string;
+      cod_produto_erp?: number | null;
+      nome: string;
+      qtd_necessaria: number;
+      saldo_erp: number;
+      ultimo_custo_erp: number;
+      data_ultima_compra?: string | null;
+      status: 'OK_ESTOQUE_ERP' | 'OK_ORCAMENTO_COMPRA' | 'PENDENTE';
+      is_valid: boolean;
+      motivo: string;
+      orcamento_compra_numero?: string | null;
+      orcamento_compra_validade?: string | null;
+      orcamento_compra_vencido?: boolean;
+      origens: string[];
+      kit_ids: string[];
+    }>;
+    pending_products: Array<any>;
+    by_kit_id: Record<string, {
+      kit_id: string;
+      is_valid: boolean;
+      pending_count: number;
+      pending_items: Array<any>;
+      items: Array<any>;
+    }>;
+    by_product_id: Record<string, any>;
+  } | null>(null);
   const [isGroupingModalOpen, setIsGroupingModalOpen] = useState(false);
 
   const canManageParticipants = useMemo(() => {
@@ -1121,6 +1158,9 @@ export function SalesBudgetForm() {
       setPercComissaoDiretoria(Number(d.perc_comissao_diretoria) || 0);
       setPercDespesaOperacional(Number(d.perc_despesa_operacional) || 0);
       setProposalCustomGroupings(d.proposal_custom_groupings || []);
+      if (d.stock_validation) {
+        setStockValidation(d.stock_validation);
+      }
 
       // Load sale items and separate kits from regular items
       const loadedItems: SalesBudgetItem[] = d.items || [];
@@ -3199,6 +3239,13 @@ export function SalesBudgetForm() {
 
   const handleGenerateCommercialProposal = async () => {
     if (!id || !activeCompanyId) return;
+    if (stockValidation && !stockValidation.is_valid) {
+      alert(
+        stockValidation.blocking_message ||
+        'Existem produtos com pendência de saldo no ERP Stelmat e sem Orçamento de Compra com validade vigente. Resolva as pendências antes de emitir a proposta.'
+      );
+      return;
+    }
     setGeneratingProposal(true);
     try {
       const resolveRes = await api.get(`/companies/${activeCompanyId}/document-rules/resolve`, {
@@ -3225,6 +3272,11 @@ export function SalesBudgetForm() {
         return;
       }
       const renderedHtml = resolveHtmlMediaUrls(rawHtml);
+      const coverRegex = /(<div class="proposal-cover-page">[\s\S]*?<\/div>)/i;
+      const coverMatch = renderedHtml.match(coverRegex);
+      const hasCoverPage = Boolean(coverMatch);
+      const coverSheetHtml = coverMatch ? `<div class="a4-cover-sheet">${coverMatch[1]}</div>` : '';
+      const bodySheetHtml = coverMatch ? renderedHtml.replace(coverRegex, '') : renderedHtml;
 
       const printWindow = window.open('', '_blank');
       if (printWindow) {
@@ -3240,10 +3292,13 @@ export function SalesBudgetForm() {
                     size: A4;
                     margin: 15mm 15mm 15mm 15mm;
                   }
+                  ${hasCoverPage ? '@page :first { size: A4 portrait; margin: 0mm !important; }' : ''}
                   html, body {
                     margin: 0 !important;
                     padding: 0 !important;
                     background: #ffffff !important;
+                    -webkit-print-color-adjust: exact !important;
+                    print-color-adjust: exact !important;
                   }
                   .no-print, .toolbar {
                     display: none !important;
@@ -3254,7 +3309,7 @@ export function SalesBudgetForm() {
                     display: block !important;
                     background: transparent !important;
                   }
-                  .a4-sheet {
+                  .a4-cover-sheet, .a4-sheet {
                     box-shadow: none !important;
                     margin: 0 !important;
                     width: 100% !important;
@@ -3290,8 +3345,20 @@ export function SalesBudgetForm() {
                   margin-top: 74px;
                   margin-bottom: 50px;
                   display: flex;
-                  justify-content: center;
+                  flex-direction: column;
+                  align-items: center;
+                  gap: 24px;
                   padding: 0 20px;
+                }
+                .a4-cover-sheet {
+                  width: 210mm;
+                  height: 297mm;
+                  background: #ffffff;
+                  box-shadow: 0 10px 30px -5px rgba(0,0,0,0.2);
+                  border-radius: 4px;
+                  box-sizing: border-box;
+                  overflow: hidden;
+                  padding: 0;
                 }
                 .a4-sheet {
                   width: 210mm;
@@ -3313,8 +3380,9 @@ export function SalesBudgetForm() {
                 <button onclick="window.print()">Imprimir / Salvar PDF</button>
               </div>
               <div class="doc-viewport">
+                ${coverSheetHtml}
                 <div class="a4-sheet">
-                  ${renderedHtml}
+                  ${bodySheetHtml}
                 </div>
               </div>
             </body>
@@ -3410,6 +3478,65 @@ export function SalesBudgetForm() {
     }
   };
 
+  // Validação automática em tempo real logo após lançar/editar item ou kit na tela de oportunidade
+  useEffect(() => {
+    if (loading) return;
+    const previewSalesItems = [
+      ...items.map((it) => ({
+        id: it.id ? String(it.id) : undefined,
+        product_id: it.product_id || null,
+        opportunity_kit_id: it.opportunity_kit_id || null,
+        quantidade: Number(it.quantidade || 1),
+        tipo_item: it.tipo_item || 'MERCADORIA',
+        product_nome: it.product_nome || it.descricao_servico || null,
+      })),
+      ...vendaKits.map((vk) => ({
+        opportunity_kit_id: vk.opportunity_kit_id || (vk as any).data?.opportunity_kit_id || null,
+        quantidade: Number(vk.quantidade || 1),
+        tipo_item: 'MERCADORIA',
+        product_nome: vk.nome_kit || null,
+      })),
+    ];
+    const previewRentalItems = rentalItems.map((ri) => ({
+      id: ri.id ? String(ri.id) : undefined,
+      product_id: ri.product_id || null,
+      opportunity_kit_id: ri.opportunity_kit_id || null,
+      quantidade: Number(ri.quantidade || 1),
+      product_nome: ri.product_nome || null,
+    }));
+
+    if (previewSalesItems.length === 0 && previewRentalItems.length === 0) {
+      setStockValidation({
+        is_valid: true,
+        total_products_checked: 0,
+        pending_count: 0,
+        blocking_message: null,
+        products: [],
+        pending_products: [],
+        by_kit_id: {},
+        by_product_id: {},
+      });
+      return;
+    }
+
+    const timer = setTimeout(async () => {
+      try {
+        const res = await api.post('/sales-budgets/validate-stock-preview', {
+          sales_team_id: salesTeamId || null,
+          items: previewSalesItems,
+          rental_items: previewRentalItems,
+        });
+        if (res.data) {
+          setStockValidation(res.data);
+        }
+      } catch (err) {
+        console.error('Erro ao validar estoque/cotação em tempo real:', err);
+      }
+    }, 300);
+
+    return () => clearTimeout(timer);
+  }, [items, vendaKits, rentalItems, salesTeamId, loading]);
+
   if (loading) return <div className="flex items-center justify-center h-64"><Loader2 className="w-8 h-8 animate-spin text-brand-primary" /></div>;
 
   return (
@@ -3470,12 +3597,21 @@ export function SalesBudgetForm() {
         <div className="flex items-center gap-2">
           {isEditing && (status === 'EM_LANCAMENTO' || status === 'RETORNADO_VENDEDOR') && (
             <Button
-              onClick={() => setWorkflowModal({
-                isOpen: true,
-                action: 'enviar-aprovacao',
-                title: 'Enviar para Aprovação',
-                placeholder: 'Descreva os principais destaques comerciais ou justificativas desta oportunidade para análise do aprovador...'
-              })}
+              onClick={() => {
+                if (stockValidation && !stockValidation.is_valid) {
+                  alert(
+                    stockValidation.blocking_message ||
+                    'Existem produtos com pendência de saldo no ERP Stelmat e sem Orçamento de Compra com validade vigente.'
+                  );
+                  return;
+                }
+                setWorkflowModal({
+                  isOpen: true,
+                  action: 'enviar-aprovacao',
+                  title: 'Enviar para Aprovação',
+                  placeholder: 'Descreva os principais destaques comerciais ou justificativas desta oportunidade para análise do aprovador...'
+                });
+              }}
               variant="primary"
             >
               Enviar para Aprovação
@@ -3695,6 +3831,57 @@ export function SalesBudgetForm() {
           )}
         </div>
       </div>
+
+      {/* Alerta em Tempo Real de Pendências de Saldo ERP (Stelmat) / Orçamento de Compra Válido */}
+      {stockValidation && stockValidation.pending_count > 0 && (
+        stockValidation.is_blocking !== false && !stockValidation.is_valid ? (
+          <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-4 text-xs text-rose-800 dark:text-rose-200 shadow-xs space-y-2">
+            <div className="flex items-center justify-between">
+              <div className="font-bold text-sm text-rose-700 dark:text-rose-300 flex items-center gap-2">
+                <span>⚠️ Pendência de Saldo ERP (Stelmat) / Orçamento de Compra ({stockValidation.pending_count} {stockValidation.pending_count === 1 ? 'produto pendente' : 'produtos pendentes'})</span>
+              </div>
+              <span className="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold uppercase">
+                Emissão de Proposta e Aprovação Bloqueadas
+              </span>
+            </div>
+            <p className="text-rose-700/90 dark:text-rose-200/90">
+              Esta equipe de venda utiliza apenas itens do ERP. Para liberar a impressão da proposta comercial e o envio para aprovação, todo equipamento sem saldo suficiente no estoque <strong>NOVOS da Stelmat</strong> deve possuir um <strong>Orçamento de Compra vinculado ao produto com data de validade vigente</strong>:
+            </p>
+            <ul className="space-y-1 pl-4 list-disc">
+              {stockValidation.pending_products.map((pp: any) => (
+                <li key={pp.product_id}>
+                  <strong>{pp.codigo}{pp.cod_produto_erp ? ` (ERP #${pp.cod_produto_erp})` : ''} — {pp.nome}</strong>
+                  {pp.origens?.length > 0 && <span className="text-rose-600 dark:text-rose-300 font-semibold"> [{pp.origens.join(', ')}]</span>}:{' '}
+                  <span>{pp.motivo}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : (
+          <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 text-xs text-amber-900 dark:text-amber-200 shadow-xs space-y-2">
+            <div className="flex items-center justify-between">
+              <div className="font-bold text-sm text-amber-800 dark:text-amber-300 flex items-center gap-2">
+                <span>ℹ️ Aviso Informativo de Saldo ERP / Orçamento de Compra ({stockValidation.pending_count} {stockValidation.pending_count === 1 ? 'produto sem saldo/cotação vigente' : 'produtos sem saldo/cotação vigente'})</span>
+              </div>
+              <span className="px-2 py-0.5 rounded bg-amber-600 text-white text-[10px] font-bold uppercase">
+                Apenas Informativo — Emissão e Aprovação Liberadas
+              </span>
+            </div>
+            <p className="text-amber-800/90 dark:text-amber-200/90">
+              A equipe de venda selecionada não restringe itens apenas ao ERP. Os produtos abaixo não possuem saldo suficiente no estoque <strong>NOVOS da Stelmat</strong> ou Orçamento de Compra vigente, mas a emissão da proposta e o envio para aprovação estão liberados:
+            </p>
+            <ul className="space-y-1 pl-4 list-disc">
+              {stockValidation.pending_products.map((pp: any) => (
+                <li key={pp.product_id}>
+                  <strong>{pp.codigo}{pp.cod_produto_erp ? ` (ERP #${pp.cod_produto_erp})` : ''} — {pp.nome}</strong>
+                  {pp.origens?.length > 0 && <span className="text-amber-700 dark:text-amber-300 font-semibold"> [{pp.origens.join(', ')}]</span>}:{' '}
+                  <span>{pp.motivo}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )
+      )}
 
       {/* Workflow Visual Timeline */}
       {isEditing && (() => {
@@ -4918,6 +5105,32 @@ export function SalesBudgetForm() {
                         <td className="px-1.5 py-3 whitespace-nowrap max-w-[220px] pl-2">
                           <div className="flex flex-col truncate">
                             <span className="font-semibold text-text-primary truncate">{item.nome_kit}</span>
+                            {(() => {
+                              const kId = String(item.opportunity_kit_id || '');
+                              const kVal = kId && stockValidation?.by_kit_id ? stockValidation.by_kit_id[kId] : null;
+                              if (!kVal) return null;
+                              if (!kVal.is_valid) {
+                                return (
+                                  <Tooltip content={
+                                    <div className="max-w-xs space-y-1 text-[11px]">
+                                      <div className="font-bold text-rose-400">Produtos com Pendência neste Kit:</div>
+                                      {kVal.pending_items.map((pi: any) => (
+                                        <div key={pi.product_id}>• {pi.codigo}: {pi.motivo}</div>
+                                      ))}
+                                    </div>
+                                  }>
+                                    <span className="mt-0.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/30 w-fit cursor-help">
+                                      ⚠️ Pendência Saldo/Cotação ({kVal.pending_count})
+                                    </span>
+                                  </Tooltip>
+                                );
+                              }
+                              return (
+                                <span className="mt-0.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 w-fit">
+                                  ✓ Estoque ERP / Cotação OK
+                                </span>
+                              );
+                            })()}
                             <div className="flex items-center gap-1 mt-0.5">
                               <select
                                 value="VENDA"
@@ -5907,23 +6120,70 @@ export function SalesBudgetForm() {
                             )}
                           </div>
                           {ri.opportunity_kit_id ? (
-                            <div className="flex items-center gap-1 mt-0.5">
-                              <select
-                                value="COMODATO"
-                                onChange={(e) => {
-                                  if (e.target.value === 'VENDA') {
-                                    handleConvertRentalToVenda(idx);
-                                  }
-                                }}
-                                disabled={isReadonly}
-                                className="px-1.5 py-0.5 text-[10px] font-bold bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/30 rounded focus:outline-none cursor-pointer disabled:opacity-60"
-                              >
-                                <option value="COMODATO">Modelo: Comodato / Locação</option>
-                                <option value="VENDA">Modelo: Venda</option>
-                              </select>
+                            <div className="flex flex-col gap-1 mt-0.5">
+                              <div className="flex items-center gap-1">
+                                <select
+                                  value="COMODATO"
+                                  onChange={(e) => {
+                                    if (e.target.value === 'VENDA') {
+                                      handleConvertRentalToVenda(idx);
+                                    }
+                                  }}
+                                  disabled={isReadonly}
+                                  className="px-1.5 py-0.5 text-[10px] font-bold bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/30 rounded focus:outline-none cursor-pointer disabled:opacity-60"
+                                >
+                                  <option value="COMODATO">Modelo: Comodato / Locação</option>
+                                  <option value="VENDA">Modelo: Venda</option>
+                                </select>
+                              </div>
+                              {(() => {
+                                const kId = String(ri.opportunity_kit_id || '');
+                                const kVal = kId && stockValidation?.by_kit_id ? stockValidation.by_kit_id[kId] : null;
+                                if (!kVal) return null;
+                                if (!kVal.is_valid) {
+                                  return (
+                                    <Tooltip content={
+                                      <div className="max-w-xs space-y-1 text-[11px]">
+                                        <div className="font-bold text-rose-400">Produtos com Pendência neste Kit:</div>
+                                        {kVal.pending_items.map((pi: any) => (
+                                          <div key={pi.product_id}>• {pi.codigo}: {pi.motivo}</div>
+                                        ))}
+                                      </div>
+                                    }>
+                                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/30 w-fit cursor-help">
+                                        ⚠️ Pendência Saldo/Cotação ({kVal.pending_count})
+                                      </span>
+                                    </Tooltip>
+                                  );
+                                }
+                                return (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 w-fit">
+                                    ✓ Estoque ERP / Cotação OK
+                                  </span>
+                                );
+                              })()}
                             </div>
                           ) : (
-                            <div className="text-[10px] text-brand-primary font-mono">{ri.product_codigo}</div>
+                            <div className="flex flex-col gap-0.5">
+                              <div className="text-[10px] text-brand-primary font-mono">{ri.product_codigo}</div>
+                              {(() => {
+                                const pId = String(ri.product_id || '');
+                                const pVal = pId && stockValidation?.by_product_id ? stockValidation.by_product_id[pId] : null;
+                                if (!pVal) return null;
+                                if (!pVal.is_valid) {
+                                  return (
+                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/30 w-fit" title={pVal.motivo}>
+                                      ⚠️ Saldo ERP: {pVal.saldo_erp} | Sem Cotação Válida
+                                    </span>
+                                  );
+                                }
+                                return (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 w-fit" title={pVal.motivo}>
+                                    ✓ Saldo ERP: {pVal.saldo_erp}
+                                  </span>
+                                );
+                              })()}
+                            </div>
                           )}
                         </td>
                         <td className="px-1.5 py-2 text-center">
@@ -7834,6 +8094,7 @@ export function SalesBudgetForm() {
           defaultInstalacaoPct={rentalDefaults.perc_instalacao_padrao || 0}
           onConfirm={handleAddRentalItem}
           salesBudgetId={id}
+          salesTeamId={salesTeamId || undefined}
         />
       )}
       {/* Kit Search Modal - Rental */}

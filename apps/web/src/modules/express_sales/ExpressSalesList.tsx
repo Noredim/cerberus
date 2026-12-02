@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Plus, Search, Eye, Trash2, Copy, Zap, AlertCircle } from 'lucide-react';
+import { Plus, Search, Eye, Trash2, Copy, Zap, AlertCircle, RefreshCw } from 'lucide-react';
 import { api } from '../../services/api';
 import { Button } from '../../components/ui/Button';
 import Modal from '../../components/modals/Modal';
@@ -12,6 +12,17 @@ interface ExpressBudgetSummary {
   status: string;
   data_orcamento: string;
   customer_nome: string;
+  onboarding_status?: string | null;
+  onboarding_open_count?: number;
+  onboarding_rejection_reason?: string | null;
+  onboarding_rejected_by_name?: string | null;
+  onboarding_approved_by_name?: string | null;
+  onboarding_submitted_at?: string | null;
+  proposal_dispatched?: boolean;
+  proposal_read_by_client?: boolean;
+  proposal_whatsapp_status?: string | null;
+  proposal_email_status?: string | null;
+  proposal_email_open_count?: number;
   vendedor_nome?: string;
   responsavel_nome?: string;
   sales_team_nome?: string;
@@ -27,28 +38,37 @@ interface ExpressBudgetSummary {
 
 const statusColors: Record<string, string> = {
   EM_LANCAMENTO: 'bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-200',
+  EM_APROVACAO_INTERNA: 'bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-200',
   ENVIADO_APROVACAO: 'bg-blue-100 text-blue-800 dark:bg-blue-900/60 dark:text-blue-200',
   RETORNADO_VENDEDOR: 'bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-200',
   APROVADO: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200',
+  EM_APROVACAO_CLIENTE: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900/60 dark:text-indigo-200',
+  EM_CADASTRO_CLIENTE: 'bg-cyan-100 text-cyan-800 dark:bg-cyan-900/60 dark:text-cyan-200',
   CANCELADO: 'bg-rose-100 text-rose-800 dark:bg-rose-900/60 dark:text-rose-200',
   GANHO: 'bg-teal-100 text-teal-800 dark:bg-teal-900/60 dark:text-teal-200',
+  ENVIADO_ERP: 'bg-emerald-100 text-emerald-900 dark:bg-emerald-900/80 dark:text-emerald-100',
   PERDIDO: 'bg-rose-100 text-rose-800 dark:bg-rose-900/60 dark:text-rose-200',
 };
 
 const statusLabels: Record<string, string> = {
-  EM_LANCAMENTO: 'Em Lançamento',
+  EM_LANCAMENTO: 'Em Edição',
+  EM_APROVACAO_INTERNA: 'Em Aprovação Interna',
   ENVIADO_APROVACAO: 'Em Aprovação',
   RETORNADO_VENDEDOR: 'Devolvido',
-  APROVADO: 'Aprovado',
+  APROVADO: 'Aprovado Internamente',
+  EM_APROVACAO_CLIENTE: 'Em Aprovação do Cliente',
+  EM_CADASTRO_CLIENTE: 'Em Cadastro / Atualização Cadastral',
   CANCELADO: 'Cancelado',
-  GANHO: 'Ganho',
-  PERDIDO: 'Perdido',
+  GANHO: 'Aprovado / Cadastro Concluído',
+  ENVIADO_ERP: 'Enviado ao ERP',
+  PERDIDO: 'Oportunidade Perdida',
 };
 
 export function ExpressSalesList() {
   const navigate = useNavigate();
   const [budgets, setBudgets] = useState<ExpressBudgetSummary[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshingLive, setRefreshingLive] = useState(false);
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
@@ -94,12 +114,9 @@ export function ExpressSalesList() {
     setPage(1);
   }, [statusFilter, vendedorFilter, responsavelFilter]);
 
-  useEffect(() => {
-    loadBudgets();
-  }, [page, debouncedSearch, statusFilter, vendedorFilter, responsavelFilter]);
-
-  const loadBudgets = async () => {
-    setLoading(true);
+  const loadBudgets = useCallback(async (silent = false) => {
+    if (silent) setRefreshingLive(true);
+    else setLoading(true);
     try {
       const skip = (page - 1) * itemsPerPage;
       const params = new URLSearchParams({
@@ -119,9 +136,37 @@ export function ExpressSalesList() {
     } catch (err) {
       console.error('Erro ao carregar vendas express:', err);
     } finally {
-      setLoading(false);
+      if (silent) setRefreshingLive(false);
+      else setLoading(false);
     }
-  };
+  }, [page, debouncedSearch, statusFilter, vendedorFilter, responsavelFilter]);
+
+  useEffect(() => {
+    loadBudgets(false);
+  }, [loadBudgets]);
+
+  // Atualização automática em tempo de execução (polling silencioso + retorno de foco na aba)
+  useEffect(() => {
+    const interval = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        loadBudgets(true);
+      }
+    }, 8000);
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        loadBudgets(true);
+      }
+    };
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+    };
+  }, [loadBudgets]);
 
   const handleDuplicateClick = async (budget: ExpressBudgetSummary, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -185,13 +230,26 @@ export function ExpressSalesList() {
             Gerencie e lance vendas express com cálculo ágil de kits de produtos e recorrência mensal
           </p>
         </div>
-        <Button
-          onClick={() => navigate('/comercial/vendas-express/novo')}
-          className="flex items-center gap-2 bg-brand-primary text-white font-bold px-5 py-2.5 rounded-xl shadow-sm hover:shadow-md transition-all"
-        >
-          <Plus className="w-4 h-4" />
-          Nova Venda Express
-        </Button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => loadBudgets(true)}
+            disabled={loading || refreshingLive}
+            className="flex items-center gap-1.5 text-xs font-semibold px-3.5 py-2.5 rounded-xl"
+            title="A listagem sincroniza automaticamente a cada 8s"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshingLive ? 'animate-spin text-brand-primary' : ''}`} />
+            Atualizar
+          </Button>
+          <Button
+            onClick={() => navigate('/comercial/vendas-express/novo')}
+            className="flex items-center gap-2 bg-brand-primary text-white font-bold px-5 py-2.5 rounded-xl shadow-sm hover:shadow-md transition-all"
+          >
+            <Plus className="w-4 h-4" />
+            Nova Venda Express
+          </Button>
+        </div>
       </div>
 
       {/* Filters Bar */}
@@ -212,13 +270,15 @@ export function ExpressSalesList() {
           className="px-3.5 py-2 border border-border-subtle rounded-xl bg-bg-surface text-text-primary text-sm focus:outline-none focus:ring-2 focus:ring-brand-primary/20 transition-all"
         >
           <option value="">Todos os status</option>
-          <option value="EM_LANCAMENTO">Em Lançamento</option>
-          <option value="ENVIADO_APROVACAO">Em Aprovação</option>
-          <option value="RETORNADO_VENDEDOR">Devolvido</option>
-          <option value="APROVADO">Aprovado</option>
+          <option value="EM_LANCAMENTO">Em Edição</option>
+          <option value="EM_APROVACAO_INTERNA">Em Aprovação Interna</option>
+          <option value="EM_APROVACAO_CLIENTE">Em Aprovação do Cliente</option>
+          <option value="APROVADO">Aprovado Internamente</option>
+          <option value="EM_CADASTRO_CLIENTE">Em Cadastro / Atualização Cadastral</option>
+          <option value="GANHO">Aprovado / Cadastro Concluído</option>
+          <option value="ENVIADO_ERP">Enviado ao ERP</option>
+          <option value="PERDIDO">Oportunidade Perdida</option>
           <option value="CANCELADO">Cancelado</option>
-          <option value="GANHO">Ganho</option>
-          <option value="PERDIDO">Perdido</option>
         </select>
         <select
           value={vendedorFilter}
@@ -305,10 +365,110 @@ export function ExpressSalesList() {
                         {b.customer_nome || '—'}
                       </span>
                     </td>
-                    <td className="py-4 px-5 align-middle">
-                      <span className={`inline-flex px-3 py-1 rounded-full text-xs font-semibold tracking-wide whitespace-nowrap ${statusColors[b.status] || 'bg-slate-100 text-slate-800'}`}>
-                        {statusLabels[b.status] || b.status}
-                      </span>
+                    <td className="py-4 px-5 align-middle max-w-[260px]">
+                      {(() => {
+                        if (b.status === 'EM_CADASTRO_CLIENTE') {
+                          if (b.onboarding_status === 'REJEITADO') {
+                            const reasonText = b.onboarding_rejection_reason
+                              ? `Motivo: ${b.onboarding_rejection_reason}`
+                              : 'Verificar pendência documental';
+                            const byText = b.onboarding_rejected_by_name
+                              ? `Recusada por ${b.onboarding_rejected_by_name}`
+                              : 'Recusada na análise';
+                            return (
+                              <div title={`${byText} — ${reasonText}`}>
+                                <span className="inline-flex px-3 py-1 rounded-full text-xs font-semibold tracking-wide whitespace-nowrap bg-rose-100 text-rose-800 dark:bg-rose-900/60 dark:text-rose-200 border border-rose-500/30">
+                                  Cadastro Recusado / Pendência
+                                </span>
+                                <p className="text-[11px] text-rose-600 dark:text-rose-400 font-medium mt-1 truncate">
+                                  {byText}{b.onboarding_rejection_reason ? `: ${b.onboarding_rejection_reason}` : ''}
+                                </p>
+                              </div>
+                            );
+                          }
+
+                          if (b.onboarding_status === 'PREENCHIDO_AGUARDANDO_APROVACAO') {
+                            return (
+                              <div>
+                                <span className="inline-flex px-3 py-1 rounded-full text-xs font-semibold tracking-wide whitespace-nowrap bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-200 border border-amber-500/30">
+                                  Em Análise Documental
+                                </span>
+                                <p className="text-[11px] text-amber-700 dark:text-amber-400 font-medium mt-1">
+                                  Ficha preenchida — aguardando Analista
+                                </p>
+                              </div>
+                            );
+                          }
+
+                          if ((b.onboarding_open_count || 0) > 0) {
+                            return (
+                              <div>
+                                <span className="inline-flex px-3 py-1 rounded-full text-xs font-semibold tracking-wide whitespace-nowrap bg-sky-100 text-sky-800 dark:bg-sky-900/60 dark:text-sky-200 border border-sky-500/30">
+                                  Acessada pelo Cliente ({b.onboarding_open_count}x)
+                                </span>
+                                <p className="text-[11px] text-sky-700 dark:text-sky-400 mt-1">
+                                  Cliente visualizou — aguardando envio
+                                </p>
+                              </div>
+                            );
+                          }
+
+                          return (
+                            <div>
+                              <span className={`inline-flex px-3 py-1 rounded-full text-xs font-semibold tracking-wide whitespace-nowrap ${statusColors[b.status]}`}>
+                                {statusLabels[b.status]}
+                              </span>
+                              <p className="text-[11px] text-text-muted mt-1">
+                                Link enviado — aguardando cliente
+                              </p>
+                            </div>
+                          );
+                        }
+
+                        if (b.status === 'EM_APROVACAO_CLIENTE' && b.proposal_dispatched) {
+                          const waSt = (b.proposal_whatsapp_status || '').toUpperCase();
+                          const emSt = (b.proposal_email_status || '').toUpperCase();
+                          const hasFail = (waSt === 'FAILED' || waSt === 'NO_WHATSAPP') && (!emSt || emSt === 'FAILED' || emSt === 'BOUNCED');
+                          const hasBounce = emSt === 'BOUNCED' && !waSt;
+                          return (
+                            <div>
+                              <span className={`inline-flex px-3 py-1 rounded-full text-xs font-semibold tracking-wide whitespace-nowrap ${statusColors[b.status]}`}>
+                                {statusLabels[b.status]}
+                              </span>
+                              {b.proposal_read_by_client ? (
+                                <p className="text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold mt-1">
+                                  ✓✓ Proposta visualizada pelo cliente
+                                </p>
+                              ) : hasFail || hasBounce ? (
+                                <p className="text-[11px] text-rose-600 dark:text-rose-400 font-semibold mt-1">
+                                  ✕ Falha/devolução no envio — verificar
+                                </p>
+                              ) : waSt === 'DELIVERED' ? (
+                                <p className="text-[11px] text-emerald-600 dark:text-emerald-400 mt-1">
+                                  ✓✓ Entregue no WhatsApp — aguardando leitura
+                                </p>
+                              ) : (
+                                <p className="text-[11px] text-text-muted mt-1">
+                                  ✓ Proposta enviada — aguardando leitura
+                                </p>
+                              )}
+                            </div>
+                          );
+                        }
+
+                        return (
+                          <div>
+                            <span className={`inline-flex px-3 py-1 rounded-full text-xs font-semibold tracking-wide whitespace-nowrap ${statusColors[b.status] || 'bg-slate-100 text-slate-800'}`}>
+                              {statusLabels[b.status] || b.status}
+                            </span>
+                            {b.status === 'GANHO' && b.onboarding_approved_by_name && (
+                              <p className="text-[10px] text-teal-700 dark:text-teal-400 font-medium mt-1">
+                                Confirmado por {b.onboarding_approved_by_name}
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </td>
                     <td className="py-4 px-5 align-middle text-text-muted text-sm max-w-[160px] truncate" title={b.vendedor_nome || b.responsavel_nome || '—'}>
                       {b.vendedor_nome || b.responsavel_nome || '—'}

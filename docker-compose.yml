@@ -32,6 +32,9 @@ services:
       - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID:-}
       - GOOGLE_CLIENT_SECRET=${GOOGLE_CLIENT_SECRET:-}
       - GOOGLE_REDIRECT_URI=${GOOGLE_REDIRECT_URI:-http://localhost:5173/integrations/google/callback}
+      - WHATSAPP_BRIDGE_URL=http://whatsapp:3001
+      - PUBLIC_FRONTEND_URL=${PUBLIC_FRONTEND_URL:-}
+      - TUNNEL_METRICS_URL=http://cerberus_tunnel:2000/quicktunnel
     depends_on:
       db:
         condition: service_healthy
@@ -80,6 +83,22 @@ services:
     environment:
       - TZ=America/Manaus
 
+  whatsapp:
+    build:
+      context: ./apps/whatsapp-bridge
+      dockerfile: Dockerfile
+    container_name: cerberus_whatsapp
+    restart: unless-stopped
+    ports:
+      - "3001:3001"
+    environment:
+      - PORT=3001
+      - TZ=America/Manaus
+    volumes:
+      - whatsapp_auth_data:/app/auth_data
+    networks:
+      - cerberus_network
+
   web:
     build:
       context: ./apps/web
@@ -94,9 +113,20 @@ services:
     environment:
       - TZ=America/Manaus
 
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    container_name: cerberus_tunnel
+    restart: unless-stopped
+    command: tunnel --no-autoupdate --metrics 0.0.0.0:2000 --url http://web:80
+    depends_on:
+      - web
+    networks:
+      - cerberus_network
+
 networks:
   cerberus_network:
     driver: bridge
 
 volumes:
   postgres_data:
+  whatsapp_auth_data:

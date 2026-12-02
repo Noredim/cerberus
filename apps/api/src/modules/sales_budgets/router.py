@@ -1,11 +1,12 @@
-from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, UploadFile, File, Form, Request
 from sqlalchemy.orm import Session
 from uuid import UUID
-from typing import Optional
+from typing import Optional, Dict, Any
+from datetime import datetime, timezone
 from src.core.database import get_db
 from src.modules.auth.dependencies import get_current_user, get_active_company
 from src.modules.users.models import User
-from src.modules.sales_budgets import service, schemas, express_service
+from src.modules.sales_budgets import service, schemas, express_service, onboarding_service
 from src.modules.sales_budgets.schemas import (
     SalesBudgetCreate, SalesBudgetUpdate, SalesBudgetOut,
     SalesBudgetStatusUpdate, SalesBudgetHeaderUpdate,
@@ -40,6 +41,57 @@ def list_budgets(
         user_id=current_user.id, vendedor_id=vendedor_id, responsavel_id=responsavel_id,
         sales_team_id=sales_team_id, express_only=express_only
     )
+    # Resolve latest onboarding link per budget + batch user names for analyst approval/rejection
+    latest_links_map = {}
+    analyst_user_ids = set()
+    for b in budgets:
+        raw_links = getattr(b, "onboarding_links", None) or []
+        if raw_links:
+            latest_lnk = sorted(
+                raw_links,
+                key=lambda lnk: lnk.created_at or datetime.min.replace(tzinfo=timezone.utc),
+                reverse=True,
+            )[0]
+            latest_links_map[str(b.id)] = latest_lnk
+            if getattr(latest_lnk, "approved_by_user_id", None):
+                analyst_user_ids.add(str(latest_lnk.approved_by_user_id))
+            if getattr(latest_lnk, "rejected_by_user_id", None):
+                analyst_user_ids.add(str(latest_lnk.rejected_by_user_id))
+
+    analyst_names_map = {}
+    if analyst_user_ids:
+        u_rows = db.query(User.id, User.name).filter(User.id.in_(list(analyst_user_ids))).all()
+        analyst_names_map = {str(r[0]): r[1] for r in u_rows}
+
+    # Batch-resolve proposal delivery/read summary for Express budgets
+    proposal_wa_map = {}
+    proposal_em_map = {}
+    if budgets:
+        from src.modules.messaging.models import WhatsAppLog, EmailLog
+        b_ids_str = [str(b.id) for b in budgets]
+        for wl in (
+            db.query(WhatsAppLog)
+            .filter(
+                WhatsAppLog.source_entity_id.in_(b_ids_str),
+                WhatsAppLog.action_key == "express_sale.send_proposal",
+            )
+            .order_by(WhatsAppLog.created_at.desc())
+            .all()
+        ):
+            if wl.source_entity_id and wl.source_entity_id not in proposal_wa_map:
+                proposal_wa_map[wl.source_entity_id] = wl
+        for el in (
+            db.query(EmailLog)
+            .filter(
+                EmailLog.source_entity_id.in_(b_ids_str),
+                EmailLog.action_key == "express_sale.send_proposal",
+            )
+            .order_by(EmailLog.created_at.desc())
+            .all()
+        ):
+            if el.source_entity_id and el.source_entity_id not in proposal_em_map:
+                proposal_em_map[el.source_entity_id] = el
+
     result = []
     for b in budgets:
         try:
@@ -86,13 +138,32 @@ def list_budgets(
             valor_mensal_total_rental = sum(float(ri.valor_mensal or 0) * float(ri.quantidade or 1) for ri in valid_rentals)
             prazo_max_rental = max([int(ri.prazo_contrato or 0) for ri in valid_rentals]) if valid_rentals else 0
             
+        latest_lnk = latest_links_map.get(str(b.id))
+        p_wa = proposal_wa_map.get(str(b.id))
+        p_em = proposal_em_map.get(str(b.id))
+        p_wa_status = (getattr(p_wa, "delivery_status", None) or p_wa.status) if p_wa else None
+        p_em_status = (p_em.status.value if hasattr(p_em.status, "value") else str(p_em.status)) if p_em else None
+        p_em_opens = int(getattr(p_em, "open_count", 0) or 0) if p_em else 0
+        p_is_read = bool((p_wa_status and str(p_wa_status).upper() == "READ") or p_em_opens > 0)
         result.append({
             "id": b.id,
             "numero_orcamento": b.numero_orcamento,
             "titulo": b.titulo,
             "status": b.status,
             "data_orcamento": b.data_orcamento,
-            "customer_nome": b.customer.nome_fantasia or b.customer.razao_social if b.customer else None,
+            "customer_id": b.customer_id,
+            "customer_nome": (b.customer.nome_fantasia or b.customer.razao_social) if b.customer else getattr(b, "cliente_nome_avulso", None),
+            "onboarding_status": latest_lnk.status if latest_lnk else None,
+            "onboarding_open_count": int(getattr(latest_lnk, "open_count", 0) or 0) if latest_lnk else 0,
+            "onboarding_rejection_reason": getattr(latest_lnk, "rejection_reason", None) if latest_lnk else None,
+            "onboarding_rejected_by_name": analyst_names_map.get(str(latest_lnk.rejected_by_user_id)) if (latest_lnk and getattr(latest_lnk, "rejected_by_user_id", None)) else None,
+            "onboarding_approved_by_name": analyst_names_map.get(str(latest_lnk.approved_by_user_id)) if (latest_lnk and getattr(latest_lnk, "approved_by_user_id", None)) else None,
+            "onboarding_submitted_at": latest_lnk.submitted_at.isoformat() if (latest_lnk and latest_lnk.submitted_at) else None,
+            "proposal_dispatched": bool(p_wa or p_em),
+            "proposal_read_by_client": p_is_read,
+            "proposal_whatsapp_status": p_wa_status,
+            "proposal_email_status": p_em_status,
+            "proposal_email_open_count": p_em_opens,
             "vendedor_nome": b.vendedor.name if b.vendedor else "Não atribuído",
             "responsavel_nome": ", ".join([r.user.name for r in b.responsaveis if r.user]) if b.responsaveis else "Não atribuído",
             "total_venda": fat_venda,
@@ -371,11 +442,19 @@ def get_product_cost_composition(
     product_id: str,
     tipo: str = "REVENDA",
     sales_budget_id: Optional[str] = None,
+    quantidade: Optional[float] = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
     """Return the full cost composition breakdown for a product."""
-    res = service.calculate_product_cost_composition(db, product_id, current_user.tenant_id, tipo, sales_budget_id=sales_budget_id)
+    res = service.calculate_product_cost_composition(
+        db,
+        product_id,
+        current_user.tenant_id,
+        tipo,
+        sales_budget_id=sales_budget_id,
+        required_qty=quantidade,
+    )
     if not res:
         raise HTTPException(status_code=404, detail="Produto não encontrado")
     return res
@@ -457,6 +536,197 @@ def authorize_express_sale_endpoint(
     )
 
 
+@router.get("/express/{budget_id}/proposal-preview")
+def get_express_proposal_preview_endpoint(
+    budget_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: str = Depends(get_active_company),
+):
+    if not company_id:
+        raise HTTPException(status_code=400, detail="X-Company-Id header obrigatório")
+
+    from src.modules.sales_budgets import proposal_dispatch_service
+
+    bundle = proposal_dispatch_service.render_express_proposal_bundle(
+        db=db,
+        tenant_id=current_user.tenant_id,
+        company_id=company_id,
+        budget_id=budget_id,
+        current_user=current_user,
+    )
+    return {
+        "numero_proposta": bundle["numero_proposta"],
+        "filename": bundle["filename"],
+        "template_id": bundle["template_id"],
+        "template_nome": bundle["template_nome"],
+        "html": bundle["preview_html"],
+        "default_whatsapp": bundle["default_whatsapp"],
+        "default_email": bundle["default_email"],
+        "summary": bundle["context"],
+    }
+
+
+@router.get("/express/{budget_id}/proposal-pdf")
+def download_express_proposal_pdf_endpoint(
+    budget_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: str = Depends(get_active_company),
+):
+    if not company_id:
+        raise HTTPException(status_code=400, detail="X-Company-Id header obrigatório")
+
+    from fastapi.responses import Response
+    from src.modules.sales_budgets import proposal_dispatch_service
+
+    pdf_bytes, filename, _ = proposal_dispatch_service.generate_express_proposal_pdf_bytes(
+        db=db,
+        tenant_id=current_user.tenant_id,
+        company_id=company_id,
+        budget_id=budget_id,
+        current_user=current_user,
+    )
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.post("/express/{budget_id}/send-proposal")
+def send_express_proposal_endpoint(
+    budget_id: UUID,
+    req: schemas.ExpressProposalSendRequest,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: str = Depends(get_active_company),
+):
+    if not company_id:
+        raise HTTPException(status_code=400, detail="X-Company-Id header obrigatório")
+
+    from src.modules.sales_budgets import proposal_dispatch_service
+
+    return proposal_dispatch_service.dispatch_express_proposal_to_client(
+        db=db,
+        tenant_id=current_user.tenant_id,
+        company_id=company_id,
+        budget_id=budget_id,
+        current_user=current_user,
+        send_whatsapp=req.send_whatsapp,
+        recipient_whatsapp=req.recipient_whatsapp,
+        send_email=req.send_email,
+        recipient_email=req.recipient_email,
+        resumo_comercial=req.resumo_comercial,
+        custom_note=req.custom_note,
+        frontend_origin=req.frontend_origin,
+        background_tasks=background_tasks,
+    )
+
+
+def _dispatch_onboarding_notifications(
+    db: Session,
+    budget_id: UUID,
+    tenant_id: str,
+    current_user: User,
+    background_tasks: BackgroundTasks,
+    frontend_origin: Optional[str] = None,
+) -> Dict[str, Any]:
+    from src.modules.sales_budgets.models import SalesBudget, CustomerOnboardingLink
+    from src.modules.messaging.service import send_customer_onboarding_email, render_template
+    from src.modules.messaging import whatsapp_service
+
+    budget = db.query(SalesBudget).filter(SalesBudget.id == budget_id).first()
+    if not budget:
+        return {}
+    link = db.query(CustomerOnboardingLink).filter(
+        CustomerOnboardingLink.sales_budget_id == budget.id
+    ).order_by(CustomerOnboardingLink.created_at.desc()).first()
+    if not link:
+        return {}
+
+    serialized = onboarding_service.serialize_onboarding_link(link, frontend_origin)
+    public_url = serialized["public_url"]
+    cliente_nome = (
+        (budget.customer.nome_fantasia or budget.customer.razao_social)
+        if budget.customer
+        else (budget.cliente_nome_avulso or "Cliente")
+    )
+    vendedor_nome = onboarding_service._resolve_vendedor_name(budget)
+    equipe_venda_nome = (
+        budget.sales_team.nome.strip()
+        if getattr(budget, "sales_team", None) and budget.sales_team.nome
+        else (
+            (budget.company.nome_fantasia or budget.company.razao_social)
+            if budget.company
+            else "STELSEG / STELMAT"
+        )
+    )
+    valor_fmt = f"R$ {float(budget.valor_total or 0):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+    ctx = {
+        "cliente": cliente_nome,
+        "numero_proposta": budget.numero_orcamento or str(budget.id)[:8],
+        "vendedor": vendedor_nome,
+        "equipe_venda": equipe_venda_nome,
+        "empresa": equipe_venda_nome,
+        "valor_total": valor_fmt,
+        "link_ficha_cadastral": public_url,
+    }
+
+    email_result = None
+    whatsapp_result = None
+    now = datetime.now(timezone.utc)
+
+    # Dispara e-mail pelo Trigger da Mensageria (para o e-mail do cliente e/ou destinatários configurados no Trigger)
+    from src.modules.messaging.service import ensure_default_onboarding_trigger
+    onboarding_trigger = ensure_default_onboarding_trigger(db, tenant_id)
+    has_trigger_extra = onboarding_trigger.recipients_type.value in ("FIXED", "ROLE_BASED")
+    if link.recipient_email or has_trigger_extra:
+        email_result = send_customer_onboarding_email(
+            db=db,
+            tenant_id=tenant_id,
+            recipient_email=link.recipient_email,
+            context=ctx,
+            source_entity_id=str(budget.id),
+            user=current_user,
+            background_tasks=background_tasks,
+        )
+        if email_result.get("primary_log_id"):
+            link.email_log_id = email_result["primary_log_id"]
+        if email_result.get("dispatched"):
+            link.email_sent_at = now
+
+    if link.recipient_whatsapp:
+        wa_cfg = whatsapp_service.get_or_create_whatsapp_config(db, tenant_id)
+        wa_body = render_template(wa_cfg.message_template or whatsapp_service.DEFAULT_WHATSAPP_TEMPLATE, ctx)
+        whatsapp_result = whatsapp_service.send_whatsapp_message(
+            db=db,
+            tenant_id=tenant_id,
+            recipient_phone=link.recipient_whatsapp,
+            message_body=wa_body,
+            action_key="express_sale.customer_onboarding",
+            source_module="vendas_express",
+            source_entity_id=str(budget.id),
+            user=current_user,
+        )
+        if whatsapp_result.get("log_id"):
+            link.whatsapp_log_id = whatsapp_result["log_id"]
+        if whatsapp_result.get("sent"):
+            link.whatsapp_sent_at = now
+
+    db.add(link)
+    db.commit()
+    db.refresh(link)
+
+    return {
+        "onboarding_link": onboarding_service.serialize_onboarding_link(link, frontend_origin, db=db),
+        "email_dispatch": email_result,
+        "whatsapp_dispatch": whatsapp_result,
+    }
+
+
 @router.post("/express/{budget_id}/finalize")
 def finalize_express_sale_endpoint(
     budget_id: UUID,
@@ -478,7 +748,19 @@ def finalize_express_sale_endpoint(
         current_user=current_user
     )
 
-    action_key = "opportunity.won" if req.status == schemas.BudgetStatusEnum.GANHO else "opportunity.lost"
+    is_win = req.status in (schemas.BudgetStatusEnum.GANHO, schemas.BudgetStatusEnum.EM_CADASTRO_CLIENTE)
+    if is_win:
+        notif_res = _dispatch_onboarding_notifications(
+            db=db,
+            budget_id=budget_id,
+            tenant_id=current_user.tenant_id,
+            current_user=current_user,
+            background_tasks=background_tasks,
+            frontend_origin=req.frontend_origin,
+        )
+        res.update(notif_res)
+
+    action_key = "opportunity.won" if is_win else "opportunity.lost"
     _emit_opportunity_event(
         db=db,
         budget_id=str(budget_id),
@@ -488,6 +770,463 @@ def finalize_express_sale_endpoint(
     )
 
     return res
+
+
+@router.post("/express/{budget_id}/resend-onboarding")
+def resend_express_onboarding_endpoint(
+    budget_id: UUID,
+    payload: Dict[str, Any],
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: str = Depends(get_active_company)
+):
+    from src.modules.sales_budgets.models import SalesBudget
+    budget = db.query(SalesBudget).filter(
+        SalesBudget.id == budget_id,
+        SalesBudget.tenant_id == current_user.tenant_id
+    ).first()
+    if not budget:
+        raise HTTPException(status_code=404, detail="Venda Express não encontrada.")
+
+    onboarding_service.create_or_refresh_onboarding_link(
+        db=db,
+        budget=budget,
+        recipient_whatsapp=payload.get("recipient_whatsapp"),
+        recipient_email=payload.get("recipient_email"),
+        frontend_origin=payload.get("frontend_origin"),
+    )
+    db.commit()
+
+    notif_res = _dispatch_onboarding_notifications(
+        db=db,
+        budget_id=budget_id,
+        tenant_id=current_user.tenant_id,
+        current_user=current_user,
+        background_tasks=background_tasks,
+        frontend_origin=payload.get("frontend_origin"),
+    )
+    return {
+        "success": True,
+        "message": "Link da Ficha Cadastral reenviado!",
+        **notif_res,
+    }
+
+
+@router.get("/express/onboarding-reviews")
+def list_express_onboarding_reviews_endpoint(
+    request: Request,
+    check_bounces: bool = Query(False),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: Optional[str] = Depends(get_active_company),
+):
+    if check_bounces:
+        try:
+            from src.modules.messaging.bounce_checker import poll_imap_bounces_once
+            poll_imap_bounces_once()
+        except Exception:
+            pass
+    return onboarding_service.list_onboarding_reviews(
+        db=db,
+        tenant_id=current_user.tenant_id,
+        company_id=company_id,
+        current_user=current_user,
+        frontend_origin=request.headers.get("origin"),
+    )
+
+
+@router.post("/express/{budget_id}/approve-onboarding")
+def approve_express_onboarding_endpoint(
+    budget_id: UUID,
+    payload: Optional[Dict[str, Any]] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: Optional[str] = Depends(get_active_company)
+):
+    observacao = payload.get("observacao") if isinstance(payload, dict) else None
+    return onboarding_service.approve_onboarding_ficha(
+        db=db,
+        tenant_id=current_user.tenant_id,
+        budget_id=budget_id,
+        current_user=current_user,
+        observacao=observacao,
+    )
+
+
+@router.post("/express/{budget_id}/reject-onboarding")
+def reject_express_onboarding_endpoint(
+    budget_id: UUID,
+    payload: Dict[str, Any],
+    request: Request,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: Optional[str] = Depends(get_active_company),
+):
+    motivo = (payload or {}).get("motivo") or ""
+    frontend_origin = (payload or {}).get("frontend_origin") or request.headers.get("origin")
+    return onboarding_service.reject_onboarding_ficha(
+        db=db,
+        tenant_id=current_user.tenant_id,
+        budget_id=budget_id,
+        current_user=current_user,
+        motivo=str(motivo),
+        background_tasks=background_tasks,
+        frontend_origin=frontend_origin,
+    )
+
+
+@router.get("/express/{budget_id}/erp-precheck")
+def express_erp_precheck_endpoint(
+    budget_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: str = Depends(get_active_company)
+):
+    from src.modules.sales_budgets.models import SalesBudget
+    from src.modules.integrations.inside.service import InsideIntegrationService
+    budget = db.query(SalesBudget).filter(
+        SalesBudget.id == budget_id, SalesBudget.tenant_id == current_user.tenant_id
+    ).first()
+    if not budget:
+        raise HTTPException(status_code=404, detail="Venda Express não encontrada.")
+    return InsideIntegrationService.precheck_sales_budget(db=db, company_id=budget.company_id, budget_id=budget.id)
+
+
+@router.post("/express/{budget_id}/erp-precheck/fix")
+def express_erp_precheck_fix_endpoint(
+    budget_id: UUID,
+    payload: dict,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: str = Depends(get_active_company)
+):
+    from src.modules.sales_budgets.models import SalesBudget
+    from src.modules.integrations.inside.service import InsideIntegrationService
+    budget = db.query(SalesBudget).filter(
+        SalesBudget.id == budget_id, SalesBudget.tenant_id == current_user.tenant_id
+    ).first()
+    if not budget:
+        raise HTTPException(status_code=404, detail="Venda Express não encontrada.")
+
+    def _to_int(v):
+        try:
+            return int(v) if v not in (None, "") else None
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="Código inválido: informe apenas números.")
+
+    return InsideIntegrationService.fix_sales_budget_registration(
+        db=db,
+        company_id=budget.company_id,
+        budget_id=budget.id,
+        vendedor_codigo_service=_to_int(payload.get("vendedor_codigo_service")),
+        forma_pagamento_codigo_service=_to_int(payload.get("forma_pagamento_codigo_service")),
+    )
+
+
+@router.post("/express/{budget_id}/erp-reset-partial")
+def express_erp_reset_partial_endpoint(
+    budget_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: str = Depends(get_active_company)
+):
+    from src.modules.sales_budgets.models import SalesBudget
+    from src.modules.integrations.inside.service import InsideIntegrationService
+    budget = db.query(SalesBudget).filter(
+        SalesBudget.id == budget_id, SalesBudget.tenant_id == current_user.tenant_id
+    ).first()
+    if not budget:
+        raise HTTPException(status_code=404, detail="Venda Express não encontrada.")
+    return InsideIntegrationService.reset_partial_sync(db=db, company_id=budget.company_id, budget_id=budget.id)
+
+
+@router.post("/express/{budget_id}/erp-retry-items")
+def express_erp_retry_items_endpoint(
+    budget_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: str = Depends(get_active_company)
+):
+    from src.modules.sales_budgets.models import SalesBudget, SalesBudgetHistory
+    from src.modules.integrations.inside.service import InsideIntegrationService
+    from datetime import datetime, timezone
+    budget = db.query(SalesBudget).filter(
+        SalesBudget.id == budget_id, SalesBudget.tenant_id == current_user.tenant_id
+    ).first()
+    if not budget:
+        raise HTTPException(status_code=404, detail="Venda Express não encontrada.")
+    old_status = budget.status
+    uid = UUID(str(current_user.id)) if str(current_user.id).count("-") == 4 else None
+    res = InsideIntegrationService.retry_partial_sync_items(
+        db=db, company_id=budget.company_id, budget_id=budget.id, user_id=uid
+    )
+    hist = SalesBudgetHistory(
+        sales_budget_id=budget.id,
+        tenant_id=current_user.tenant_id,
+        versao=budget.versao or 1,
+        status_anterior=old_status,
+        status_novo="ENVIADO_ERP",
+        usuario_id=str(current_user.id),
+        descricao=f"Itens vinculados com sucesso ao Orçamento Inside CodInterno #{res['inside_orcamento_id']} por {current_user.name}.",
+        data_movimentacao=datetime.now(timezone.utc),
+    )
+    db.add(hist)
+    db.commit()
+    return res
+
+
+@router.post("/express/{budget_id}/send-to-erp")
+def send_express_sale_to_erp_endpoint(
+    budget_id: UUID,
+    payload: Optional[dict] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: str = Depends(get_active_company)
+):
+    if not company_id:
+        raise HTTPException(status_code=400, detail="X-Company-Id header obrigatório")
+    dia_venc = None
+    if isinstance(payload, dict) and payload.get("dia_vencimento") is not None:
+        try:
+            dia_venc = int(payload.get("dia_vencimento"))
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="Dia de vencimento inválido.")
+    return onboarding_service.send_express_sale_to_erp(
+        db=db,
+        tenant_id=current_user.tenant_id,
+        company_id=company_id,
+        budget_id=budget_id,
+        current_user=current_user,
+        dia_vencimento=dia_venc,
+    )
+
+
+@router.get("/express/{budget_id}/onboarding-status")
+def get_express_onboarding_status_endpoint(
+    budget_id: UUID,
+    check_bounces: bool = Query(False),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from src.modules.sales_budgets.models import SalesBudget, CustomerOnboardingLink
+
+    budget = db.query(SalesBudget).filter(
+        SalesBudget.id == budget_id,
+        SalesBudget.tenant_id == current_user.tenant_id,
+    ).first()
+    if not budget:
+        raise HTTPException(status_code=404, detail="Venda Express não encontrada.")
+
+    if check_bounces:
+        try:
+            from src.modules.messaging.bounce_checker import poll_imap_bounces_once
+            poll_imap_bounces_once()
+        except Exception:
+            pass
+
+    from src.modules.sales_budgets import proposal_dispatch_service
+    link = (
+        db.query(CustomerOnboardingLink)
+        .filter(CustomerOnboardingLink.sales_budget_id == budget.id)
+        .order_by(CustomerOnboardingLink.created_at.desc())
+        .first()
+    )
+    return {
+        "budget_status": budget.status,
+        "onboarding_link": onboarding_service.serialize_onboarding_link(link, db=db) if link else None,
+        "proposal_delivery": proposal_dispatch_service.serialize_proposal_delivery(db, budget.id),
+    }
+
+
+_PIXEL_GIF_BYTES = (
+    b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!"
+    b"\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;"
+)
+
+
+@router.get("/public/email-open/{log_id}.gif")
+def track_public_email_open_pixel(
+    log_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    from fastapi import Response as _Resp
+    try:
+        _enforce_public_rate_limit(request, "email_pixel", max_calls=120, window_seconds=60)
+        from src.modules.messaging.models import EmailLog
+        elog = db.query(EmailLog).filter(EmailLog.id == str(log_id)).first()
+        if elog:
+            now_dt = datetime.now(timezone.utc)
+            sent_ref = elog.sent_at or elog.created_at
+            if sent_ref and sent_ref.tzinfo is None:
+                sent_ref = sent_ref.replace(tzinfo=timezone.utc)
+            # Ignora varreduras automáticas instantâneas (< 3s após o disparo SMTP)
+            if not sent_ref or (now_dt - sent_ref).total_seconds() >= 3.0:
+                if not getattr(elog, "first_opened_at", None):
+                    elog.first_opened_at = now_dt
+                elog.last_opened_at = now_dt
+                elog.open_count = int(getattr(elog, "open_count", 0) or 0) + 1
+                db.add(elog)
+                db.commit()
+    except Exception:
+        db.rollback()
+    return _Resp(
+        content=_PIXEL_GIF_BYTES,
+        media_type="image/gif",
+        headers={
+            "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+            "Pragma": "no-cache",
+            "Expires": "0",
+        },
+    )
+
+
+# ─── Public Endpoints: Ficha de Cadastro de Cliente (/ficha-cadastral/:token) ───
+
+import time as _time
+from collections import defaultdict as _defaultdict
+from fastapi import Response
+from fastapi.responses import FileResponse
+
+_PUBLIC_RATE_BUCKETS: dict[str, list[float]] = _defaultdict(list)
+
+
+def _extract_client_ip(request: Request) -> str:
+    xff = request.headers.get("x-forwarded-for")
+    if xff:
+        return xff.split(",")[0].strip()
+    xrip = request.headers.get("x-real-ip")
+    if xrip:
+        return xrip.strip()
+    return request.client.host if request.client else "unknown"
+
+
+def _enforce_public_rate_limit(request: Request, action: str, max_calls: int, window_seconds: int) -> None:
+    ip = _extract_client_ip(request)
+    key = f"{action}:{ip}"
+    now_ts = _time.monotonic()
+    cutoff = now_ts - window_seconds
+    history = [ts for ts in _PUBLIC_RATE_BUCKETS[key] if ts > cutoff]
+    if len(history) >= max_calls:
+        _PUBLIC_RATE_BUCKETS[key] = history
+        raise HTTPException(
+            status_code=429,
+            detail="Muitas requisições em sequência. Aguarde alguns instantes e tente novamente.",
+        )
+    history.append(now_ts)
+    _PUBLIC_RATE_BUCKETS[key] = history
+
+
+def _apply_public_privacy_headers(response: Response) -> None:
+    response.headers["Cache-Control"] = "private, no-store, no-cache, must-revalidate, max-age=0"
+    response.headers["Pragma"] = "no-cache"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+
+
+@router.get("/onboarding-attachments/{link_id}/{attachment_id}")
+def get_secure_onboarding_attachment_endpoint(
+    link_id: UUID,
+    attachment_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    full_path, orig_name, media_type = onboarding_service.get_authenticated_onboarding_attachment_file(
+        db=db,
+        current_user=current_user,
+        link_id=link_id,
+        attachment_id=attachment_id,
+    )
+    return FileResponse(
+        path=full_path,
+        media_type=media_type,
+        filename=orig_name,
+        content_disposition_type="inline",
+        headers={
+            "Cache-Control": "private, no-store, max-age=0",
+            "Referrer-Policy": "no-referrer",
+            "X-Robots-Tag": "noindex, nofollow, noarchive",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.get("/public/ficha-cadastral/{token}")
+def get_public_ficha_cadastral_endpoint(
+    token: str,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    _enforce_public_rate_limit(request, "ficha_get", max_calls=45, window_seconds=60)
+    _apply_public_privacy_headers(response)
+    return onboarding_service.get_public_onboarding_data(
+        db,
+        token,
+        user_agent=request.headers.get("user-agent"),
+    )
+
+
+@router.get("/public/ficha-cadastral/{token}/cnpj/{cnpj}")
+async def lookup_public_ficha_cnpj_endpoint(
+    token: str,
+    cnpj: str,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    _enforce_public_rate_limit(request, "ficha_cnpj", max_calls=20, window_seconds=60)
+    _apply_public_privacy_headers(response)
+    return await onboarding_service.lookup_public_cnpj_by_token(db, token, cnpj)
+
+
+@router.post("/public/ficha-cadastral/{token}/upload")
+async def upload_public_ficha_attachment_endpoint(
+    token: str,
+    request: Request,
+    response: Response,
+    doc_key: str = Form(...),
+    doc_label: str = Form(""),
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+):
+    _enforce_public_rate_limit(request, "ficha_upload", max_calls=25, window_seconds=600)
+    _apply_public_privacy_headers(response)
+    return await onboarding_service.upload_public_onboarding_attachment(
+        db=db,
+        token=token,
+        doc_key=doc_key,
+        doc_label=doc_label,
+        file=file,
+    )
+
+
+@router.post("/public/ficha-cadastral/{token}/submit")
+def submit_public_ficha_cadastral_endpoint(
+    token: str,
+    payload: Dict[str, Any],
+    request: Request,
+    response: Response,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
+    _enforce_public_rate_limit(request, "ficha_submit", max_calls=12, window_seconds=600)
+    _apply_public_privacy_headers(response)
+    client_ip = _extract_client_ip(request)
+    user_agent = request.headers.get("user-agent")
+    frontend_origin = request.headers.get("origin")
+    return onboarding_service.submit_public_onboarding(
+        db=db,
+        token=token,
+        payload=payload,
+        client_ip=client_ip,
+        user_agent=user_agent,
+        background_tasks=background_tasks,
+        frontend_origin=frontend_origin,
+    )
 
 
 @router.get("/{budget_id}/history-diffs")
@@ -897,20 +1636,44 @@ def _budget_to_dict(budget, db: Session = None) -> dict:
                 "status": p.status
             })
 
+    stock_validation = None
+    if db:
+        try:
+            stock_validation = service.validate_opportunity_stock_and_quotes(db, budget)
+        except Exception as e:
+            print(f"Error computing stock_validation in _budget_to_dict: {e}")
+
     return {
         "id": budget.id,
+        "stock_validation": stock_validation,
         "tenant_id": budget.tenant_id,
         "company_id": budget.company_id,
         "customer_id": budget.customer_id,
-        "customer_nome": budget.customer.nome_fantasia or budget.customer.razao_social if budget.customer else None,
+        "cliente_nome_avulso": getattr(budget, "cliente_nome_avulso", None),
+        "customer_nome": (budget.customer.nome_fantasia or budget.customer.razao_social) if budget.customer else getattr(budget, "cliente_nome_avulso", None),
         "customer_state_sigla": budget.customer.state.sigla if budget.customer and budget.customer.state else None,
         "company_state_sigla": budget.company.state.sigla if budget.company and budget.company.state else None,
         "customer": {
             "id": str(budget.customer.id),
             "razao_social": budget.customer.razao_social,
             "nome_fantasia": budget.customer.nome_fantasia,
-            "cnpj_cpf": getattr(budget.customer, "cnpj_cpf", None) or getattr(budget.customer, "cnpj", None)
+            "cnpj_cpf": getattr(budget.customer, "cnpj_cpf", None) or getattr(budget.customer, "cnpj", None),
+            "email": getattr(budget.customer, "email", None),
+            "telefone": getattr(budget.customer, "telefone", None),
+            "ficha_cadastral_data": getattr(budget.customer, "ficha_cadastral_data", None),
         } if budget.customer else None,
+        "onboarding_link": onboarding_service.serialize_onboarding_link(
+            sorted(
+                budget.onboarding_links,
+                key=lambda lnk: lnk.created_at or datetime.min.replace(tzinfo=timezone.utc),
+                reverse=True,
+            )[0],
+            db=db,
+        ) if getattr(budget, "onboarding_links", None) else None,
+        "proposal_delivery": (
+            __import__("src.modules.sales_budgets.proposal_dispatch_service", fromlist=["serialize_proposal_delivery"])
+            .serialize_proposal_delivery(db, budget.id)
+        ) if db is not None else None,
         "vendedor_id": str(budget.vendedor_id) if budget.vendedor_id else None,
         "sales_team_id": str(budget.sales_team_id) if budget.sales_team_id else None,
         "sales_team_nome": budget.sales_team.nome if budget.sales_team else None,
@@ -986,6 +1749,11 @@ def _budget_to_dict(budget, db: Session = None) -> dict:
             "sales_budget_id": str(ap.sales_budget_id),
             "tenant_id": ap.tenant_id,
             "usuario_aprovador_id": ap.usuario_aprovador_id,
+            "usuario_aprovador_nome": ap.usuario_aprovador.name if getattr(ap, "usuario_aprovador", None) else None,
+            "usuario_aprovador": {
+                "id": ap.usuario_aprovador.id,
+                "name": ap.usuario_aprovador.name,
+            } if getattr(ap, "usuario_aprovador", None) else None,
             "cargo_aprovador": ap.cargo_aprovador,
             "data_aprovacao": ap.data_aprovacao.isoformat() if ap.data_aprovacao else None,
             "observacao": ap.observacao
@@ -993,6 +1761,56 @@ def _budget_to_dict(budget, db: Session = None) -> dict:
         "created_at": budget.created_at,
         "updated_at": budget.updated_at,
     }
+
+
+from pydantic import BaseModel
+from typing import List
+
+
+class StockValidationPreviewItem(BaseModel):
+    id: Optional[str] = None
+    product_id: Optional[UUID] = None
+    opportunity_kit_id: Optional[UUID] = None
+    quantidade: float = 1.0
+    tipo_item: Optional[str] = "MERCADORIA"
+    product_nome: Optional[str] = None
+
+
+class StockValidationPreviewRequest(BaseModel):
+    sales_team_id: Optional[UUID] = None
+    items: List[StockValidationPreviewItem] = []
+    rental_items: List[StockValidationPreviewItem] = []
+
+
+@router.post("/validate-stock-preview")
+def validate_stock_preview(
+    payload: StockValidationPreviewRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: str = Depends(get_active_company),
+):
+    """
+    Valida em tempo real os itens e kits lançados na tela de oportunidade
+    (mesmo antes de salvar) quanto ao Saldo ERP (Stelmat - Novos) e Orçamento de Compra válido.
+    """
+    class _DummyItem:
+        def __init__(self, it: StockValidationPreviewItem, idx: int):
+            self.id = it.id or f"preview-{idx}"
+            self.product_id = it.product_id
+            self.opportunity_kit_id = it.opportunity_kit_id
+            self.quantidade = it.quantidade
+            self.tipo_item = it.tipo_item or "MERCADORIA"
+            self.product_nome = it.product_nome
+
+    class _DummyBudget:
+        def __init__(self):
+            self.tenant_id = current_user.tenant_id
+            self.company_id = company_id
+            self.sales_team_id = payload.sales_team_id
+            self.items = [_DummyItem(i, idx) for idx, i in enumerate(payload.items)]
+            self.rental_items = [_DummyItem(i, idx) for idx, i in enumerate(payload.rental_items)]
+
+    return service.validate_opportunity_stock_and_quotes(db, _DummyBudget())
 
 
 @router.post("/{budget_id}/enviar-aprovacao")
@@ -1153,6 +1971,25 @@ def download_locacao_approval_report(
     return OpportunitiesReportService.generate_locacao_approval_pdf(db, opportunity_id, current_user)
 
 
+def _enforce_express_drv_access(opportunity: Any, current_user: User) -> None:
+    """Na Venda Express, o DRV está disponível exclusivamente para as roles DIRETORIA e ADMIN."""
+    team = getattr(opportunity, "sales_team", None)
+    if not (team and getattr(team, "permite_venda_express", False)):
+        return
+    allowed = False
+    for ur in (getattr(current_user, "roles", None) or []):
+        r_val = getattr(ur, "role", ur)
+        r_str = (r_val.value if hasattr(r_val, "value") else str(r_val)).upper()
+        if r_str in ("ADMIN", "ADMINISTRADOR", "DIRETORIA"):
+            allowed = True
+            break
+    if not allowed:
+        raise HTTPException(
+            status_code=403,
+            detail="Acesso restrito: o DRV da Venda Express está disponível apenas para os perfis Diretoria e Administrador.",
+        )
+
+
 @router.get("/{opportunity_id}/drv")
 def get_opportunity_dre(
     opportunity_id: UUID,
@@ -1163,6 +2000,7 @@ def get_opportunity_dre(
         opportunity = service.get_budget(db, current_user.tenant_id, str(opportunity_id), user_id=current_user.id)
         if not opportunity:
             raise HTTPException(status_code=404, detail="Oportunidade não encontrada")
+        _enforce_express_drv_access(opportunity, current_user)
         return service.get_opportunity_dre(db, current_user.tenant_id, opportunity_id, opportunity.company_id)
     except HTTPException:
         raise
@@ -1177,6 +2015,10 @@ def download_opportunity_dre_report(
     current_user: User = Depends(get_current_user)
 ):
     try:
+        opportunity = service.get_budget(db, current_user.tenant_id, str(opportunity_id), user_id=current_user.id)
+        if not opportunity:
+            raise HTTPException(status_code=404, detail="Oportunidade não encontrada")
+        _enforce_express_drv_access(opportunity, current_user)
         from src.modules.sales_budgets.reports import OpportunitiesReportService
         return OpportunitiesReportService.generate_dre_pdf(db, opportunity_id, current_user)
     except HTTPException:
@@ -1225,7 +2067,7 @@ def _emit_opportunity_event(
         if not budget:
             return
 
-        cliente_nome = budget.customer.razao_social if budget.customer else ""
+        cliente_nome = (budget.customer.razao_social if budget.customer else None) or getattr(budget, "cliente_nome_avulso", None) or ""
         vendedor_nome = budget.vendedor.name if budget.vendedor else ""
         
         responsavel_nome = ""

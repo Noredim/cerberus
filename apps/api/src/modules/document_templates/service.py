@@ -78,6 +78,139 @@ def get_company_logo_base64(company: Optional[Company]) -> Optional[str]:
     res = resolve_file_to_base64(str(company.logo_url).strip())
     return res if res else None
 
+
+def get_stelseg_cover_base64() -> Optional[str]:
+    """Retorna o Data URI Base64 da capa institucional da Proposta Comercial Stelseg (Página 1)."""
+    asset_path = os.path.join(os.path.dirname(__file__), "assets", "stelseg_cover_page.jpg")
+    if os.path.exists(asset_path) and os.path.isfile(asset_path):
+        try:
+            with open(asset_path, "rb") as f:
+                data = f.read()
+            if data:
+                b64 = base64.b64encode(data).decode("utf-8")
+                return f"data:image/jpeg;base64,{b64}"
+        except Exception:
+            pass
+    return None
+
+
+def format_cnpj_cpf(raw_doc: Optional[str]) -> str:
+    """Formata CPF (11 dígitos) ou CNPJ (14 caracteres alfanuméricos/dígitos) para exibição."""
+    if not raw_doc:
+        return ""
+    raw = str(raw_doc).strip()
+    if "." in raw and ("-" in raw or "/" in raw):
+        return raw
+    digits_only = re.sub(r"\D", "", raw)
+    if len(digits_only) == 11:
+        return f"{digits_only[:3]}.{digits_only[3:6]}.{digits_only[6:9]}-{digits_only[9:]}"
+    alnum = re.sub(r"[^0-9A-Za-z]", "", raw).upper()
+    if len(alnum) == 14:
+        return f"{alnum[:2]}.{alnum[2:5]}.{alnum[5:8]}/{alnum[8:12]}-{alnum[12:]}"
+    return raw
+
+
+COVER_PAGE_CSS = """
+@page :first {
+    size: A4 portrait;
+    margin: 0mm !important;
+}
+@page stelseg_cover_sheet {
+    size: A4 portrait;
+    margin: 0mm !important;
+}
+.proposal-cover-page {
+    page: stelseg_cover_sheet;
+    width: 210mm;
+    height: 297mm;
+    margin: 0 auto;
+    padding: 0;
+    background: #ffffff;
+    overflow: hidden;
+    box-sizing: border-box;
+    page-break-after: always;
+    break-after: page;
+    page-break-inside: avoid;
+    break-inside: avoid;
+}
+.proposal-cover-page img {
+    width: 100% !important;
+    height: 100% !important;
+    max-width: 100% !important;
+    object-fit: contain !important;
+    object-position: center top !important;
+    background: #ffffff !important;
+    display: block !important;
+    margin: 0 !important;
+    padding: 0 !important;
+}
+@media screen {
+    .a4-sheet .proposal-cover-page {
+        width: 210mm !important;
+        max-width: none !important;
+        height: 297mm !important;
+        margin: -20mm -15mm 20mm -15mm !important;
+        padding: 0 !important;
+        border-bottom: 20px solid #cbd5e1 !important;
+        box-sizing: content-box !important;
+        position: relative !important;
+    }
+    .a4-cover-sheet {
+        width: 210mm !important;
+        height: 297mm !important;
+        margin: 0 auto 24px auto !important;
+        padding: 0 !important;
+        background: #ffffff !important;
+        box-shadow: 0 10px 30px -5px rgba(0,0,0,0.2) !important;
+        border-radius: 4px !important;
+        overflow: hidden !important;
+        box-sizing: border-box !important;
+    }
+    .a4-cover-sheet .proposal-cover-page {
+        width: 100% !important;
+        height: 100% !important;
+        margin: 0 !important;
+        border: none !important;
+    }
+}
+@media print {
+    .a4-cover-sheet {
+        width: 100% !important;
+        height: auto !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        box-shadow: none !important;
+        border: none !important;
+        border-radius: 0 !important;
+    }
+    .proposal-cover-page,
+    .a4-sheet .proposal-cover-page,
+    .a4-cover-sheet .proposal-cover-page {
+        width: 100% !important;
+        max-width: 210mm !important;
+        height: 296.5mm !important;
+        max-height: 296.5mm !important;
+        margin: 0 auto !important;
+        padding: 0 !important;
+        border: none !important;
+        box-shadow: none !important;
+        page-break-after: always !important;
+        break-after: page !important;
+        page-break-inside: avoid !important;
+        break-inside: avoid !important;
+    }
+    .proposal-cover-page img,
+    .a4-sheet .proposal-cover-page img,
+    .a4-cover-sheet .proposal-cover-page img {
+        width: 100% !important;
+        height: 296.5mm !important;
+        max-height: 296.5mm !important;
+        object-fit: contain !important;
+        object-position: center top !important;
+    }
+}
+"""
+
 DEFAULT_BASE_CSS = """
 @page {
     size: A4;
@@ -846,20 +979,14 @@ def build_commercial_proposal_full(budget: SalesBudget, db: Session) -> dict:
                 summ = summary_by_prod.get(str(it.id)) or (summary_by_prod.get(str(it.product_id)) if it.product_id else None)
                 if summ:
                     qtd_item = float(summ.get("quantidade_no_kit", it.quantidade_no_kit or 1.0)) * qtd_kit
-                    unit_venda = float(summ.get("venda_unitario_item", 0.0))
-                    tot_venda = float(summ.get("venda_total_item", unit_venda * qtd_item))
                 else:
                     qtd_item = float(it.quantidade_no_kit or 1.0) * qtd_kit
-                    unit_venda = 0.0
-                    tot_venda = 0.0
 
                 rows_items += f"""
                 <tr style="border-bottom: 1px solid #e2e8f0;">
                     <td style="padding: 7px 10px; font-family: monospace; font-size: 11px; font-weight: 600; color: #475569;">{cod}</td>
                     <td style="padding: 7px 10px; color: #1e293b;">{nm}</td>
                     <td style="padding: 7px 10px; text-align: center; color: #334155;">{int(qtd_item) if qtd_item.is_integer() else f'{qtd_item:.2f}'}</td>
-                    <td style="padding: 7px 10px; text-align: right; color: #334155;">{format_currency(unit_venda)}</td>
-                    <td style="padding: 7px 10px; text-align: right; font-weight: 600; color: #0f172a;">{format_currency(tot_venda)}</td>
                 </tr>
                 """
 
@@ -872,11 +999,9 @@ def build_commercial_proposal_full(budget: SalesBudget, db: Session) -> dict:
                 <table style="width: 100%; border-collapse: collapse; font-size: 11.5px;">
                     <thead>
                         <tr style="background-color: #f1f5f9; border-bottom: 1px solid #cbd5e1; color: #334155; text-align: left;">
-                            <th style="padding: 6px 10px; width: 14%;">PRD</th>
+                            <th style="padding: 6px 10px; width: 18%;">PRD</th>
                             <th style="padding: 6px 10px;">Nome do Produto</th>
-                            <th style="padding: 6px 10px; text-align: center; width: 10%;">Qtd</th>
-                            <th style="padding: 6px 10px; text-align: right; width: 18%;">Valor Unitário</th>
-                            <th style="padding: 6px 10px; text-align: right; width: 18%;">Valor Total</th>
+                            <th style="padding: 6px 10px; text-align: center; width: 16%;">Qtd</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -884,8 +1009,8 @@ def build_commercial_proposal_full(budget: SalesBudget, db: Session) -> dict:
                     </tbody>
                     <tfoot>
                         <tr style="background-color: #f8fafc; border-top: 1px solid #cbd5e1; font-weight: 700;">
-                            <td colspan="4" style="padding: 6px 10px; text-align: right; color: #334155; font-size: 11px;">TOTAL DO KIT:</td>
-                            <td style="padding: 6px 10px; text-align: right; color: #0f172a; font-size: 11.5px;">{format_currency(tot_kit)}</td>
+                            <td colspan="2" style="padding: 6px 10px; text-align: right; color: #334155; font-size: 11px;">TOTAL DO KIT:</td>
+                            <td style="padding: 6px 10px; text-align: right; color: #0f172a; font-size: 11.5px; white-space: nowrap;">{format_currency(tot_kit)}</td>
                         </tr>
                     </tfoot>
                 </table>
@@ -1113,21 +1238,20 @@ def build_commercial_proposal_full(budget: SalesBudget, db: Session) -> dict:
         </div>
         """
 
-    # ── SEÇÃO 3: COMODATO / LOCAÇÃO ──
+    # ── SEÇÃO 3: COMODATO / LOCAÇÃO (1 linha direta por serviço/kit) ──
     locacao_html = ""
     total_locacao_mensal = 0.0
 
     if has_locacao:
-        locacao_blocks = ""
+        locacao_rows = ""
         processed_locacao_kit_ids = set()
 
-        # 3.1 Processar Grupos de Locação / Comodato (com soma mensal e sem lista de itens individuais)
+        # 3.1 Processar Grupos de Locação / Comodato
         for grp in custom_groupings:
             grp_kit_ids = [str(kid) for kid in grp.get("kit_ids", [])]
             kits_in_grp = [k for k in locacao_kits if str(k.id) in grp_kit_ids]
             if kits_in_grp:
                 tot_grp_mensal = 0.0
-                grp_meses = None
                 for k in kits_in_grp:
                     try:
                         fin = kit_service.calculate_financials(k, tenant_id=budget.tenant_id, sales_budget_id=str(budget.id))
@@ -1144,28 +1268,19 @@ def build_commercial_proposal_full(budget: SalesBudget, db: Session) -> dict:
 
                     mensal_tot = mensal_unit * qtd_kit
                     tot_grp_mensal += mensal_tot
-                    if grp_meses is None:
-                        grp_meses = k.prazo_contrato_meses or budget.prazo_contrato_meses or 36
                     processed_locacao_kit_ids.add(str(k.id))
 
                 total_locacao_mensal += tot_grp_mensal
-                nome_grp = grp.get("nome_grupo") or "Pacote de Locação Agrupado"
-                meses_final = grp_meses or budget.prazo_contrato_meses or 36
+                nome_grp = (grp.get("nome_grupo") or "Pacote de Serviços Recorrentes").strip().upper()
 
-                # Renderiza Bloco Consolidado do Grupo (Sem itens analíticos)
-                locacao_blocks += f"""
-                <div class="proposal-kit-block" style="margin-bottom: 10px; page-break-inside: avoid; break-inside: avoid; border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden;">
-                    <div style="background-color: #0f172a; color: #ffffff; padding: 7px 12px; font-size: 11.5px; font-weight: 700; display: flex; justify-content: space-between; align-items: center;">
-                        <span>📦 {nome_grp}</span>
-                    </div>
-                    <div style="background-color: #f8fafc; padding: 8px 12px; display: flex; justify-content: space-between; font-size: 12px; color: #334155;">
-                        <div><strong>Valor da Mensalidade:</strong> <span style="color: #0f172a; font-weight: 800; font-size: 13px;">{format_currency(tot_grp_mensal)}/mês</span></div>
-                        <div><strong>Quantidade de Meses:</strong> <span style="color: #0f172a; font-weight: 700;">{meses_final} meses</span></div>
-                    </div>
-                </div>
+                locacao_rows += f"""
+                <tr style="border-bottom: 1px solid #e2e8f0;">
+                    <td style="padding: 8px 12px; font-weight: 600; color: #0f172a;">{nome_grp}</td>
+                    <td style="padding: 8px 12px; text-align: right; font-weight: 700; color: #0f172a; white-space: nowrap;">{format_currency(tot_grp_mensal)} mensal</td>
+                </tr>
                 """
 
-        # 3.2 Kits de Locação Individuais (Não agrupados)
+        # 3.2 Kits de Locação Individuais (Não agrupados) — 1 linha por kit com nome e valor mensal
         for k in locacao_kits:
             if str(k.id) in processed_locacao_kit_ids:
                 continue
@@ -1185,77 +1300,17 @@ def build_commercial_proposal_full(budget: SalesBudget, db: Session) -> dict:
 
             mensal_tot = mensal_unit * qtd_kit
             total_locacao_mensal += mensal_tot
-            meses_contrato = k.prazo_contrato_meses or budget.prazo_contrato_meses or 36
 
-            rows_items = ""
-            # 1. Itens do Bloco 4 (Produtos e Serviços vinculados ao kit)
-            for it in (k.items or []):
-                prod = it.product
-                cod = prod.codigo if prod else "SERV"
-                nm = prod.nome if prod else (getattr(it.own_service, 'nome_servico', None) or it.descricao_item or "Item do Kit")
-                q = float(it.quantidade_no_kit or 1) * qtd_kit
+            kit_label = (k.nome_kit or "Serviço de Recorrência Mensal").strip().upper()
+            if qtd_kit > 1:
+                qtd_fmt = int(qtd_kit) if qtd_kit.is_integer() else f"{qtd_kit:.2f}"
+                kit_label = f"{kit_label} (Qtd: {qtd_fmt})"
 
-                rows_items += f"""
-                <tr style="border-bottom: 1px solid #e2e8f0;">
-                    <td style="padding: 6px 10px; font-family: monospace; font-size: 11px; font-weight: 600; color: #475569;">{cod}</td>
-                    <td style="padding: 6px 10px; color: #1e293b;">{nm}</td>
-                    <td style="padding: 6px 10px; text-align: center; color: #334155;">{int(q) if q.is_integer() else f'{q:.2f}'}</td>
-                </tr>
-                """
-
-            # 2. Custos Operacionais Mensais do Bloco 6 (Serviços e custos operacionais mensais do kit)
-            for c in (k.costs or []):
-                if c.tipo_custo != "INSTALACAO":
-                    prod = c.product
-                    cod = prod.codigo if prod else "SERV"
-                    nm = prod.nome if prod else (getattr(c.own_service, 'nome_servico', None) or c.descricao_item or "Serviço Operacional")
-                    q = float(c.quantidade or 1) * qtd_kit
-
-                    rows_items += f"""
-                    <tr style="border-bottom: 1px solid #e2e8f0;">
-                        <td style="padding: 6px 10px; font-family: monospace; font-size: 11px; font-weight: 600; color: #475569;">{cod}</td>
-                        <td style="padding: 6px 10px; color: #1e293b;">{nm}</td>
-                        <td style="padding: 6px 10px; text-align: center; color: #334155;">{int(q) if q.is_integer() else f'{q:.2f}'}</td>
-                    </tr>
-                    """
-
-            if hasattr(k, 'monthly_costs') and k.monthly_costs:
-                for mc in k.monthly_costs:
-                    cod = "SERV"
-                    nm = mc.servico or "Custo Mensal"
-                    q = float(mc.quantidade or 1) * qtd_kit
-
-                    rows_items += f"""
-                    <tr style="border-bottom: 1px solid #e2e8f0;">
-                        <td style="padding: 6px 10px; font-family: monospace; font-size: 11px; font-weight: 600; color: #475569;">{cod}</td>
-                        <td style="padding: 6px 10px; color: #1e293b;">{nm}</td>
-                        <td style="padding: 6px 10px; text-align: center; color: #334155;">{int(q) if q.is_integer() else f'{q:.2f}'}</td>
-                    </tr>
-                    """
-
-            locacao_blocks += f"""
-            <div class="proposal-kit-block" style="margin-bottom: 10px; page-break-inside: avoid; break-inside: avoid; border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden;">
-                <div style="background-color: #0f172a; color: #ffffff; padding: 6px 12px; font-size: 11.5px; font-weight: 700; display: flex; justify-content: space-between; align-items: center;">
-                    <span>📦 KIT: {k.nome_kit}</span>
-                    <span style="font-size: 11px; opacity: 0.9;">Qtd: {int(qtd_kit) if qtd_kit.is_integer() else f'{qtd_kit:.2f}'}</span>
-                </div>
-                <div style="background-color: #f8fafc; border-bottom: 1px solid #cbd5e1; padding: 6px 12px; display: flex; justify-content: space-between; font-size: 11.5px; color: #334155;">
-                    <div><strong>Mensalidade:</strong> <span style="color: #0f172a; font-weight: 700;">{format_currency(mensal_tot)}/mês</span></div>
-                    <div><strong>Quantidade de Meses:</strong> <span style="color: #0f172a; font-weight: 700;">{meses_contrato} meses</span></div>
-                </div>
-                <table style="width: 100%; border-collapse: collapse; font-size: 11.5px;">
-                    <thead>
-                        <tr style="background-color: #f1f5f9; border-bottom: 1px solid #cbd5e1; color: #334155; text-align: left;">
-                            <th style="padding: 5px 10px; width: 18%;">PRD</th>
-                            <th style="padding: 5px 10px;">Nome do Produto / Serviço</th>
-                            <th style="padding: 5px 10px; text-align: center; width: 14%;">Quantidade</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {rows_items}
-                    </tbody>
-                </table>
-            </div>
+            locacao_rows += f"""
+            <tr style="border-bottom: 1px solid #e2e8f0;">
+                <td style="padding: 8px 12px; font-weight: 600; color: #0f172a;">{kit_label}</td>
+                <td style="padding: 8px 12px; text-align: right; font-weight: 700; color: #0f172a; white-space: nowrap;">{format_currency(mensal_tot)} mensal</td>
+            </tr>
             """
 
         locacao_html = f"""
@@ -1263,21 +1318,36 @@ def build_commercial_proposal_full(budget: SalesBudget, db: Session) -> dict:
             <div style="border-bottom: 2px solid #0f172a; padding-bottom: 3px; margin-bottom: 8px;">
                 <h3 style="margin: 0; font-size: 13px; font-weight: 700; color: #0f172a; text-transform: uppercase; letter-spacing: 0.5px;">3. Serviços de Recorrência Mensal</h3>
             </div>
-            {locacao_blocks}
-            <div style="text-align: right; font-size: 12px; font-weight: 800; color: #0f172a; padding: 6px 10px; background-color: #e2e8f0; border-radius: 4px; border: 1px solid #cbd5e1; margin-top: 4px;">
-                TOTAL MENSAL - SERVIÇOS DE RECORRÊNCIA MENSAL: {format_currency(total_locacao_mensal)}/mês
+            <div style="border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden; page-break-inside: avoid; break-inside: avoid;">
+                <table style="width: 100%; border-collapse: collapse; font-size: 11.5px; margin: 0;">
+                    <thead>
+                        <tr style="background-color: #0f172a; color: #ffffff; text-align: left;">
+                            <th style="padding: 6px 12px; font-weight: 700;">Descrição do Serviço</th>
+                            <th style="padding: 6px 12px; text-align: right; width: 28%; font-weight: 700;">Valor Mensal</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {locacao_rows}
+                    </tbody>
+                    <tfoot>
+                        <tr style="background-color: #f8fafc; border-top: 1px solid #cbd5e1; font-weight: 800;">
+                            <td style="padding: 7px 12px; text-align: right; color: #334155; font-size: 11px;">TOTAL MENSAL:</td>
+                            <td style="padding: 7px 12px; text-align: right; color: #0f172a; font-size: 12px; white-space: nowrap;">{format_currency(total_locacao_mensal)} mensal</td>
+                        </tr>
+                    </tfoot>
+                </table>
             </div>
         </div>
         """
 
-    # ── DADOS DE CLIENTE, VENDEDOR E ASSINATURAS ──
+    # ── DADOS DE CLIENTE, REPRESENTANTE E ASSINATURAS ──
     vendedor_str = budget.vendedor.name if (budget.vendedor and hasattr(budget.vendedor, 'name')) else ""
     if not vendedor_str and budget.responsaveis:
         vendedor_str = budget.responsaveis[0].user.name if budget.responsaveis[0].user else ""
     if not vendedor_str:
-        vendedor_str = "Consultor Comercial"
+        vendedor_str = "Representante"
 
-    cliente_str = budget.customer.razao_social if budget.customer else (budget.customer.nome_fantasia if budget.customer else "Cliente")
+    cliente_str = (budget.customer.razao_social or budget.customer.nome_fantasia) if budget.customer else (getattr(budget, "cliente_nome_avulso", None) or "Cliente")
 
     assinaturas_html = f"""
     <div class="proposal-signatures-block" style="margin-top: 24px; padding-top: 10px; page-break-inside: avoid; break-inside: avoid;">
@@ -1285,7 +1355,7 @@ def build_commercial_proposal_full(budget: SalesBudget, db: Session) -> dict:
             <div>
                 <div style="border-top: 1.5px solid #0f172a; margin-bottom: 6px; width: 85%; margin-left: auto; margin-right: auto;"></div>
                 <div style="font-size: 11.5px; font-weight: 700; color: #0f172a;">{vendedor_str}</div>
-                <div style="font-size: 10.5px; color: #64748b;">Consultor Comercial / Vendedor</div>
+                <div style="font-size: 10.5px; color: #64748b;">Representante</div>
             </div>
             <div>
                 <div style="border-top: 1.5px solid #0f172a; margin-bottom: 6px; width: 85%; margin-left: auto; margin-right: auto;"></div>
@@ -1301,6 +1371,13 @@ def build_commercial_proposal_full(budget: SalesBudget, db: Session) -> dict:
     cidade_nome = cust.city.nome if (cust and cust.city) else ""
     estado_sigla = (cust.state.sigla or cust.state.nome) if (cust and cust.state) else ""
     cidade_uf_str = f"{cidade_nome} / {estado_sigla}" if (cidade_nome and estado_sigla) else (cidade_nome or estado_sigla)
+
+    raw_cust_doc = cust.cnpj if (cust and cust.cnpj) else ""
+    if not raw_cust_doc:
+        onb_data = getattr(budget, "onboarding_form_data", None)
+        if isinstance(onb_data, dict):
+            raw_cust_doc = onb_data.get("pj_cnpj") or onb_data.get("pf_cpf") or ""
+    cust_doc_str = format_cnpj_cpf(raw_cust_doc)
 
     data_emissao_str = budget.data_orcamento.strftime("%d/%m/%Y") if budget.data_orcamento else datetime.now().strftime("%d/%m/%Y")
     data_validade_str = budget.data_vencimento_inicial.strftime("%d/%m/%Y") if budget.data_vencimento_inicial else "15 dias"
@@ -1328,11 +1405,11 @@ def build_commercial_proposal_full(budget: SalesBudget, db: Session) -> dict:
         <div style="margin-top: 10px; background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px 12px; font-size: 11px; line-height: 1.5;">
             <div style="display: grid; grid-template-columns: 2fr 1fr; gap: 8px;">
                 <div><strong>Cliente:</strong> {cliente_str}</div>
-                <div><strong>CNPJ:</strong> {cust.cnpj if cust else ''}</div>
+                <div><strong>CNPJ/CPF:</strong> {cust_doc_str}</div>
             </div>
             <div style="display: grid; grid-template-columns: 2fr 1fr; gap: 8px; margin-top: 2px;">
                 <div><strong>Cidade/UF:</strong> {cidade_uf_str}</div>
-                <div><strong>Consultor / Vendedor:</strong> {vendedor_str}</div>
+                <div><strong>Representante:</strong> {vendedor_str}</div>
             </div>
             <div style="display: grid; grid-template-columns: 2fr 1fr; gap: 8px; margin-top: 2px; border-top: 1px dashed #cbd5e1; padding-top: 3px;">
                 <div><strong>Forma de Pagamento:</strong> {forma_pag_str}</div>
@@ -1350,32 +1427,14 @@ def build_commercial_proposal_full(budget: SalesBudget, db: Session) -> dict:
         prazo_contrato = locacao_kits[0].prazo_contrato_meses
     total_contrato_locacao = total_locacao_mensal * prazo_contrato
 
-    tabelas_demonstrativo = ""
+    # ── RESUMO GERAL DA PROPOSTA (Tabela Única Consolidada — 1 Linha por Tipo) ──
+    resumo_rows = ""
+    resumo_footer_note = ""
 
-    # 1. Tabela Demonstrativo de Valores Únicos (Venda + Instalação)
     if has_unico:
-        rows_unico = ""
-        if has_venda:
-            rows_unico += f"""
-            <tr style="border-bottom: 1px solid #e2e8f0;">
-                <td style="padding: 7px 10px; color: #1e293b;">Venda de Equipamentos / Produtos</td>
-                <td style="padding: 7px 10px; text-align: center; color: #475569;">Pagamento Único</td>
-                <td style="padding: 7px 10px; text-align: right; font-weight: 600; color: #0f172a;">{format_currency(total_venda_geral)}</td>
-            </tr>
-            """
-        if has_instalacao:
-            rows_unico += f"""
-            <tr style="border-bottom: 1px solid #e2e8f0;">
-                <td style="padding: 7px 10px; color: #1e293b;">Serviços de Instalação e Configuração</td>
-                <td style="padding: 7px 10px; text-align: center; color: #475569;">Pagamento Único</td>
-                <td style="padding: 7px 10px; text-align: right; font-weight: 600; color: #0f172a;">{format_currency(total_instalacao_geral)}</td>
-            </tr>
-            """
-
-        parcelas_info = ""
         fp = budget.forma_pagamento
         fp_snap = budget.forma_pagamento_snapshot
-        
+
         rules = []
         tipo_dist = "RATEIO_IGUAL"
         taxa_juros = Decimal('0')
@@ -1399,6 +1458,8 @@ def build_commercial_proposal_full(budget: SalesBudget, db: Session) -> dict:
             taxa_juros = Decimal(str(fp_snap.get("taxa_juros_mensal") or 0))
             forma_nome = fp_snap.get("descricao") or forma_pag_str
 
+        modalidade_unico_str = forma_nome if (forma_nome and forma_nome != "A Combinar / Padrão") else "Pagamento Único"
+
         if rules and Decimal(str(total_unico)) > Decimal('0'):
             from src.modules.payment_methods.service import PaymentMethodsService
             calc = PaymentMethodsService.calculate_installments_schedule(
@@ -1412,91 +1473,74 @@ def build_commercial_proposal_full(budget: SalesBudget, db: Session) -> dict:
             total_geral = calc["total_geral"]
             total_juros = calc["total_juros"]
 
-            if total_juros > Decimal('0'):
-                parcelas_info = (
-                    f"<div style='font-size: 11px; color: #334155; line-height: 1.5;'>"
-                    f"<strong>Condição de Pagamento:</strong> {forma_nome}<br />"
-                    f"<span style='font-size: 12px; font-weight: 700; color: #0f172a;'>{qtd_p}x de {format_currency(pmt)}</span> "
-                    f"<span style='color: #475569;'>(Total a Prazo: <strong>{format_currency(total_geral)}</strong> | Acréscimo de Juros: <strong>+{format_currency(total_juros)}</strong>)</span>"
-                    f"</div>"
-                )
-            elif qtd_p > 1:
-                parcelas_info = (
-                    f"<div style='font-size: 11px; color: #334155;'>"
-                    f"<strong>Condição de Pagamento:</strong> {qtd_p}x de {format_currency(pmt)} ({forma_nome})"
-                    f"</div>"
-                )
+            if has_venda and has_instalacao:
+                modalidade_unico_str = f"Pagamento Único ({forma_nome})"
+                if total_juros > Decimal('0'):
+                    resumo_footer_note = (
+                        f"<strong>Condição de Pagamento (Venda + Instalação):</strong> {qtd_p}x de {format_currency(pmt)} "
+                        f"({forma_nome} — Total a Prazo: <strong>{format_currency(total_geral)}</strong> | Juros: <strong>+{format_currency(total_juros)}</strong>)"
+                    )
+                elif qtd_p > 1:
+                    resumo_footer_note = (
+                        f"<strong>Condição de Pagamento (Venda + Instalação):</strong> {qtd_p}x de {format_currency(pmt)} ({forma_nome})"
+                    )
             else:
-                parcelas_info = f"<div style='font-size: 11px; color: #334155;'><strong>Condição de Pagamento:</strong> {forma_nome}</div>"
+                if total_juros > Decimal('0'):
+                    modalidade_unico_str = (
+                        f"{qtd_p}x de {format_currency(pmt)} ({forma_nome})<br/>"
+                        f"<span style='font-size: 10px; color: #64748b;'>Total a prazo: {format_currency(total_geral)} (+{format_currency(total_juros)} juros)</span>"
+                    )
+                elif qtd_p > 1:
+                    modalidade_unico_str = f"{qtd_p}x de {format_currency(pmt)} ({forma_nome})"
+                else:
+                    modalidade_unico_str = f"Pagamento Único ({forma_nome})"
 
-        tabelas_demonstrativo += f"""
-        <div style="margin-bottom: 10px; border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden; page-break-inside: avoid; break-inside: avoid;">
-            <div style="background-color: #0f172a; color: #ffffff; padding: 6px 12px; font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px;">
-                Demonstrativo de Valores — Pagamento Único (Venda / Instalação)
-            </div>
-            <table style="width: 100%; border-collapse: collapse; font-size: 11.5px;">
-                <thead>
-                    <tr style="background-color: #f1f5f9; border-bottom: 1px solid #cbd5e1; color: #334155; text-align: left;">
-                        <th style="padding: 5px 10px;">Descrição</th>
-                        <th style="padding: 5px 10px; text-align: center; width: 22%;">Modalidade</th>
-                        <th style="padding: 5px 10px; text-align: right; width: 24%;">Valor Total</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {rows_unico}
-                </tbody>
-                <tfoot>
-                    <tr style="background-color: #f8fafc; border-top: 1px solid #cbd5e1; font-weight: 700;">
-                        <td colspan="2" style="padding: 6px 10px; text-align: right; color: #334155;">TOTAL DE INVESTIMENTO (VALOR ÚNICO):</td>
-                        <td style="padding: 6px 10px; text-align: right; color: #0f172a; font-size: 12px;">{format_currency(total_unico)}</td>
-                    </tr>
-                </tfoot>
-            </table>
-            {f"<div style='padding: 5px 10px; background-color: #f1f5f9; border-top: 1px solid #e2e8f0;'>{parcelas_info}</div>" if parcelas_info else ""}
-        </div>
-        """
+        if has_venda:
+            resumo_rows += f"""
+            <tr style="border-bottom: 1px solid #e2e8f0;">
+                <td style="padding: 8px 12px; font-weight: 600; color: #1e293b;">Venda de Equipamentos / Produtos</td>
+                <td style="padding: 8px 12px; text-align: center; color: #334155;">{modalidade_unico_str}</td>
+                <td style="padding: 8px 12px; text-align: right; font-weight: 700; color: #0f172a; white-space: nowrap;">{format_currency(total_venda_geral)}</td>
+            </tr>
+            """
+        if has_instalacao:
+            resumo_rows += f"""
+            <tr style="border-bottom: 1px solid #e2e8f0;">
+                <td style="padding: 8px 12px; font-weight: 600; color: #1e293b;">Serviços de Instalação e Configuração</td>
+                <td style="padding: 8px 12px; text-align: center; color: #334155;">{modalidade_unico_str}</td>
+                <td style="padding: 8px 12px; text-align: right; font-weight: 700; color: #0f172a; white-space: nowrap;">{format_currency(total_instalacao_geral)}</td>
+            </tr>
+            """
 
-    # 2. Tabela Demonstrativo de Valores Recorrentes (Serviços de Recorrência Mensal)
     if has_locacao:
-        tabelas_demonstrativo += f"""
-        <div style="margin-bottom: 10px; border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden; page-break-inside: avoid; break-inside: avoid;">
-            <div style="background-color: #0f172a; color: #ffffff; padding: 6px 12px; font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px;">
-                Demonstrativo de Valores — Serviços de Recorrência Mensal
-            </div>
-            <table style="width: 100%; border-collapse: collapse; font-size: 11.5px;">
-                <thead>
-                    <tr style="background-color: #f1f5f9; border-bottom: 1px solid #cbd5e1; color: #334155; text-align: left;">
-                        <th style="padding: 5px 10px;">Descrição</th>
-                        <th style="padding: 5px 10px; text-align: center; width: 22%;">Quantidade de Meses</th>
-                        <th style="padding: 5px 10px; text-align: right; width: 24%;">Valor Mensal</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    <tr style="border-bottom: 1px solid #e2e8f0;">
-                        <td style="padding: 6px 10px; color: #1e293b;">Serviços de Recorrência Mensal</td>
-                        <td style="padding: 6px 10px; text-align: center; font-weight: 600; color: #0f172a;">{prazo_contrato} meses</td>
-                        <td style="padding: 6px 10px; text-align: right; font-weight: 600; color: #0f172a;">{format_currency(total_locacao_mensal)}/mês</td>
-                    </tr>
-                </tbody>
-                <tfoot>
-                    <tr style="background-color: #f8fafc; border-top: 1px solid #cbd5e1; font-weight: 700;">
-                        <td colspan="2" style="padding: 6px 10px; text-align: right; color: #334155;">TOTAL MENSAL RECORRENTE:</td>
-                        <td style="padding: 6px 10px; text-align: right; color: #0f172a; font-size: 12px;">{format_currency(total_locacao_mensal)}/mês</td>
-                    </tr>
-                </tfoot>
-            </table>
-            <div style="padding: 5px 10px; background-color: #f1f5f9; border-top: 1px solid #e2e8f0; font-size: 11px; color: #475569;">
-                <strong>Período Contratual:</strong> {prazo_contrato} meses
-            </div>
-        </div>
+        resumo_rows += f"""
+        <tr style="border-bottom: 1px solid #e2e8f0;">
+            <td style="padding: 8px 12px; font-weight: 600; color: #1e293b;">Serviços de Recorrência Mensal</td>
+            <td style="padding: 8px 12px; text-align: center; font-weight: 600; color: #334155;">{prazo_contrato} meses</td>
+            <td style="padding: 8px 12px; text-align: right; font-weight: 700; color: #0f172a; white-space: nowrap;">{format_currency(total_locacao_mensal)} mensal</td>
+        </tr>
         """
 
     resumo_html = f"""
-    <div class="proposal-summary-block" style="margin-top: 14px; margin-bottom: 14px;">
+    <div class="proposal-summary-block" style="margin-top: 14px; margin-bottom: 14px; page-break-inside: avoid; break-inside: avoid;">
         <div style="border-bottom: 2px solid #0f172a; padding-bottom: 3px; margin-bottom: 8px;">
             <h3 style="margin: 0; font-size: 13px; font-weight: 700; color: #0f172a; text-transform: uppercase; letter-spacing: 0.5px;">Resumo Geral da Proposta</h3>
         </div>
-        {tabelas_demonstrativo}
+        <div style="border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden;">
+            <table style="width: 100%; border-collapse: collapse; font-size: 11.5px; margin: 0;">
+                <thead>
+                    <tr style="background-color: #0f172a; color: #ffffff; text-align: left;">
+                        <th style="padding: 6px 12px; font-weight: 700;">Descrição</th>
+                        <th style="padding: 6px 12px; text-align: center; width: 36%; font-weight: 700;">Modalidade / Prazo</th>
+                        <th style="padding: 6px 12px; text-align: right; width: 24%; font-weight: 700;">Valor</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {resumo_rows}
+                </tbody>
+            </table>
+            {f"<div style='padding: 6px 12px; background-color: #f8fafc; border-top: 1px solid #e2e8f0; font-size: 11px; color: #334155;'>{resumo_footer_note}</div>" if resumo_footer_note else ""}
+        </div>
     </div>
     """
 
@@ -1574,6 +1618,7 @@ VARIABLES_CATALOG = {
     "OPORTUNIDADE": [
         {"nome": "proposta_comercial", "origem": "OPORTUNIDADE", "campo": "proposta_completa", "tipo": "BLOCO_HTML", "obrigatoria": False},
         {"nome": "proposta_comercial_completa", "origem": "OPORTUNIDADE", "campo": "proposta_completa", "tipo": "BLOCO_HTML", "obrigatoria": False},
+        {"nome": "capa_proposta_stelseg", "origem": "OPORTUNIDADE", "campo": "capa_proposta_stelseg", "tipo": "BLOCO_HTML", "obrigatoria": False},
         {"nome": "secao_venda_produtos", "origem": "OPORTUNIDADE", "campo": "secao_venda", "tipo": "BLOCO_HTML", "obrigatoria": False},
         {"nome": "secao_instalacao", "origem": "OPORTUNIDADE", "campo": "secao_instalacao", "tipo": "BLOCO_HTML", "obrigatoria": False},
         {"nome": "secao_comodato_locacao", "origem": "OPORTUNIDADE", "campo": "secao_locacao", "tipo": "BLOCO_HTML", "obrigatoria": False},
@@ -1582,6 +1627,7 @@ VARIABLES_CATALOG = {
         {"nome": "bloco_assinaturas", "origem": "OPORTUNIDADE", "campo": "bloco_assinaturas", "tipo": "BLOCO_HTML", "obrigatoria": False},
         {"nome": "cliente_nome", "origem": "CLIENTE", "campo": "razao_social", "tipo": "TEXTO", "obrigatoria": False},
         {"nome": "cliente_cnpj", "origem": "CLIENTE", "campo": "cnpj", "tipo": "TEXTO", "obrigatoria": False},
+        {"nome": "cliente_cnpj_cpf", "origem": "CLIENTE", "campo": "cnpj", "tipo": "TEXTO", "obrigatoria": False},
         {"nome": "cliente_cidade", "origem": "CLIENTE", "campo": "cidade", "tipo": "TEXTO", "obrigatoria": False},
         {"nome": "cliente_estado", "origem": "CLIENTE", "campo": "estado", "tipo": "TEXTO", "obrigatoria": False},
         {"nome": "cliente_cidade_uf", "origem": "CLIENTE", "campo": "cidade_uf", "tipo": "TEXTO", "obrigatoria": False},
@@ -1590,6 +1636,7 @@ VARIABLES_CATALOG = {
         {"nome": "oportunidade_numero", "origem": "OPORTUNIDADE", "campo": "numero_orcamento", "tipo": "TEXTO", "obrigatoria": False},
         {"nome": "oportunidade_titulo", "origem": "OPORTUNIDADE", "campo": "titulo", "tipo": "TEXTO", "obrigatoria": False},
         {"nome": "vendedor_nome", "origem": "VENDEDOR", "campo": "nome", "tipo": "TEXTO", "obrigatoria": False},
+        {"nome": "representante_nome", "origem": "VENDEDOR", "campo": "nome", "tipo": "TEXTO", "obrigatoria": False},
         {"nome": "data_emissao", "origem": "OPORTUNIDADE", "campo": "data_orcamento", "tipo": "TEXTO", "obrigatoria": False},
         {"nome": "data_validade", "origem": "OPORTUNIDADE", "campo": "data_vencimento_inicial", "tipo": "TEXTO", "obrigatoria": False},
         {"nome": "forma_pagamento_nome", "origem": "FORMA_PAGAMENTO", "campo": "nome", "tipo": "TEXTO", "obrigatoria": False},
@@ -1873,6 +1920,15 @@ def render_template(db: Session, tenant_id: str, company_id: str, template_id: s
 
     # Fetch values based on modulo_origem and data
     replacements = {}
+    budget = None
+    target_team = None
+    stelseg_cover_b64 = get_stelseg_cover_base64()
+    stelseg_cover_block = (
+        f'<div class="proposal-cover-page">'
+        f'<img src="{stelseg_cover_b64}" alt="Capa Proposta Comercial Stelseg" />'
+        f'</div>'
+    ) if stelseg_cover_b64 else ""
+
     if template.modulo_origem == "OPORTUNIDADE" and request.oportunidade_id:
         budget = db.query(SalesBudget).filter(
             SalesBudget.id == request.oportunidade_id,
@@ -1880,10 +1936,31 @@ def render_template(db: Session, tenant_id: str, company_id: str, template_id: s
             SalesBudget.company_id == company_id
         ).first()
         if budget:
+            from src.modules.sales_budgets.service import validate_opportunity_stock_and_quotes
+            stock_val = validate_opportunity_stock_and_quotes(db, budget)
+            if not stock_val["is_valid"]:
+                raise ValueError(stock_val["blocking_message"])
+
+            # Se for Venda Express em lançamento ou aprovada internamente, ao emitir a proposta avança para EM_APROVACAO_CLIENTE
+            is_express_budget = any(
+                isinstance(g, dict) and (g.get("is_express") or g.get("tipo") == "EXPRESS_SALE")
+                for g in (budget.proposal_custom_groupings or [])
+            )
+            if is_express_budget and template.tipo_documento == "PROPOSTA_COMERCIAL" and budget.status in ("EM_LANCAMENTO", "APROVADO"):
+                budget.status = "EM_APROVACAO_CLIENTE"
+                db.add(budget)
+                db.flush()
             cust = budget.customer
             cidade_nome = cust.city.nome if (cust and cust.city) else ""
             estado_sigla = (cust.state.sigla or cust.state.nome) if (cust and cust.state) else ""
             cidade_uf_str = f"{cidade_nome} / {estado_sigla}" if (cidade_nome and estado_sigla) else (cidade_nome or estado_sigla)
+
+            raw_cust_doc = cust.cnpj if (cust and cust.cnpj) else ""
+            if not raw_cust_doc:
+                onb_data = getattr(budget, "onboarding_form_data", None)
+                if isinstance(onb_data, dict):
+                    raw_cust_doc = onb_data.get("pj_cnpj") or onb_data.get("pf_cpf") or ""
+            cust_doc_str = format_cnpj_cpf(raw_cust_doc)
 
             produtos_sum = sum(float(item.total_venda or 0) for item in budget.items if item.tipo_item == "MERCADORIA")
             servicos_sum = sum(float(item.total_venda or 0) for item in budget.items if item.tipo_item != "MERCADORIA")
@@ -1912,6 +1989,7 @@ def render_template(db: Session, tenant_id: str, company_id: str, template_id: s
             replacements = {
                 "proposta_comercial": prop_data["proposta_completa_html"],
                 "proposta_comercial_completa": prop_data["proposta_completa_html"],
+                "capa_proposta_stelseg": stelseg_cover_block,
                 "secao_venda_produtos": prop_data["venda_html"],
                 "secao_instalacao": prop_data["instalacao_html"],
                 "secao_comodato_locacao": prop_data["locacao_html"],
@@ -1925,8 +2003,9 @@ def render_template(db: Session, tenant_id: str, company_id: str, template_id: s
                 "valor_mensal_locacao": format_currency(prop_data["total_locacao_mensal"]),
                 "data_emissao": data_emissao_str,
                 "data_validade": data_validade_str,
-                "cliente_nome": cust.nome_fantasia or cust.razao_social if cust else "",
-                "cliente_cnpj": cust.cnpj if cust else "",
+                "cliente_nome": (cust.nome_fantasia or cust.razao_social) if cust else (getattr(budget, "cliente_nome_avulso", None) or ""),
+                "cliente_cnpj": cust_doc_str,
+                "cliente_cnpj_cpf": cust_doc_str,
                 "cliente_cidade": cidade_nome,
                 "cliente_estado": estado_sigla,
                 "cliente_cidade_uf": cidade_uf_str,
@@ -1935,6 +2014,7 @@ def render_template(db: Session, tenant_id: str, company_id: str, template_id: s
                 "oportunidade_numero": budget.numero_orcamento or "",
                 "oportunidade_titulo": budget.titulo or "",
                 "vendedor_nome": vendedor_str,
+                "representante_nome": vendedor_str,
                 "usuario_emissor": emitter_user_name,
                 "usuario_nome": emitter_user_name,
                 "impresso_por": f"Impresso por cerberus.warslab.com.br | Usuário: {emitter_user_name}",
@@ -1960,6 +2040,8 @@ def render_template(db: Session, tenant_id: str, company_id: str, template_id: s
                     html = prop_data["proposta_completa_html"]
                 elif "{{proposta_comercial}}" not in html and "{{proposta_comercial_completa}}" not in html and "{{secao_venda_produtos}}" not in html and "{{tabela_itens_sintetica}}" not in html and "{{tabela_itens_analitica}}" not in html:
                     html = f"{html}\n{prop_data['proposta_completa_html']}"
+    else:
+        replacements["capa_proposta_stelseg"] = stelseg_cover_block
 
     # Perform replace for all variables & replacements keys
     for name, value in replacements.items():
@@ -1993,6 +2075,20 @@ def render_template(db: Session, tenant_id: str, company_id: str, template_id: s
     else:
         active_letterhead = template.letterhead if (template.letterhead and template.letterhead.is_active) else None
 
+    # Verifica se é Proposta Comercial da Stelseg para injetar a Capa Institucional (Página 1) antes do Papel Timbrado
+    is_stelseg_proposal = False
+    if template.tipo_documento == "PROPOSTA_COMERCIAL":
+        lh_name_lower = (active_letterhead.nome or "").lower() if active_letterhead else ""
+        if target_team is not None:
+            team_name_lower = (target_team.nome or "").lower()
+            is_stelseg_proposal = ("stelseg" in team_name_lower) or ("stelseg" in lh_name_lower)
+        else:
+            tpl_name_lower = (template.nome or "").lower()
+            is_stelseg_proposal = ("stelseg" in lh_name_lower) or ("stelseg" in tpl_name_lower)
+
+    include_auto_cover = bool(is_stelseg_proposal and stelseg_cover_block and "proposal-cover-page" not in html)
+    has_any_cover = bool(include_auto_cover or ("proposal-cover-page" in html))
+
     # Envelopar no Papel Timbrado se estiver ativo
     body_content = f'<div class="document-body-container">{html}</div>'
     if active_letterhead:
@@ -2005,14 +2101,19 @@ def render_template(db: Session, tenant_id: str, company_id: str, template_id: s
         # Substituição robusta de qualquer formato de placeholder de conteúdo no papel timbrado
         placeholder_pattern = r'(\{\{|\{|\[|&#123;&#123;|&lcub;&lcub;)\s*(document_content|conteudo_documento|conteudo|content)\s*(\}\}|\}|\]|&#125;&#125;|&rcub;&rcub;)'
         if re.search(placeholder_pattern, lh_html, flags=re.IGNORECASE):
-            html = re.sub(placeholder_pattern, lambda m: body_content, lh_html, flags=re.IGNORECASE)
+            wrapped_html = re.sub(placeholder_pattern, lambda m: body_content, lh_html, flags=re.IGNORECASE)
         else:
-            html = f"{lh_html}\n{body_content}"
+            wrapped_html = f"{lh_html}\n{body_content}"
 
         full_css = f"{DEFAULT_BASE_CSS}\n{lh_css}" if lh_css and lh_css.strip() else DEFAULT_BASE_CSS
-        html = f'<div class="has-letterhead">\n<style>{full_css}</style>\n{html}\n</div>'
+        if has_any_cover:
+            full_css = f"{full_css}\n{COVER_PAGE_CSS}"
+        cover_prefix = f"{stelseg_cover_block}\n" if include_auto_cover else ""
+        html = f'<style>{full_css}</style>\n{cover_prefix}<div class="has-letterhead">\n{wrapped_html}\n</div>'
     else:
-        html = f"<style>{DEFAULT_BASE_CSS}</style>\n{body_content}"
+        full_css = f"{DEFAULT_BASE_CSS}\n{COVER_PAGE_CSS}" if has_any_cover else DEFAULT_BASE_CSS
+        cover_prefix = f"{stelseg_cover_block}\n" if include_auto_cover else ""
+        html = f"<style>{full_css}</style>\n{cover_prefix}{body_content}"
 
     # Log audit
     audit = DocumentAudit(

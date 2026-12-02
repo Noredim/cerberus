@@ -4,6 +4,8 @@ import { getLogs, resendEmail, getAvailableActions } from '../../../services/mes
 
 interface EmailLogEntry {
     id: string;
+    email_config_id?: string | null;
+    sender_email?: string | null;
     action_key: string;
     source_module: string;
     source_entity_id?: string;
@@ -28,8 +30,9 @@ interface AvailableAction {
 const STATUS_STYLES: Record<string, { bg: string; text: string; label: string }> = {
     PENDING: { bg: 'bg-amber-100 dark:bg-amber-900/30', text: 'text-amber-700 dark:text-amber-400', label: 'Pendente' },
     RETRYING: { bg: 'bg-blue-100 dark:bg-blue-900/30', text: 'text-blue-700 dark:text-blue-400', label: 'Reenviando' },
-    SENT: { bg: 'bg-green-100 dark:bg-green-900/30', text: 'text-green-700 dark:text-green-400', label: 'Enviado' },
+    SENT: { bg: 'bg-green-100 dark:bg-green-900/30', text: 'text-green-700 dark:text-green-400', label: 'Aceito pelo Servidor' },
     FAILED: { bg: 'bg-red-100 dark:bg-red-900/30', text: 'text-red-700 dark:text-red-400', label: 'Falha' },
+    BOUNCED: { bg: 'bg-rose-600', text: 'text-white', label: 'Devolvido (Bounce)' },
 };
 
 const EmailLogTable: React.FC = () => {
@@ -115,7 +118,8 @@ const EmailLogTable: React.FC = () => {
                         <option value="">Todos os status</option>
                         <option value="PENDING">Pendente</option>
                         <option value="RETRYING">Reenviando</option>
-                        <option value="SENT">Enviado</option>
+                        <option value="SENT">Aceito pelo Servidor</option>
+                        <option value="BOUNCED">Devolvido (Bounce)</option>
                         <option value="FAILED">Falha</option>
                     </select>
 
@@ -192,7 +196,14 @@ const EmailLogTable: React.FC = () => {
                                                 </td>
                                                 <td className="px-4 py-3 text-text-secondary text-xs">{log.source_module}</td>
                                                 <td className="px-4 py-3 text-text-primary font-medium text-xs">{log.requested_by_user_name}</td>
-                                                <td className="px-4 py-3 text-text-secondary text-xs truncate max-w-[180px]">{log.recipient_email}</td>
+                                                <td className="px-4 py-3 text-text-secondary text-xs max-w-[210px]">
+                                                    <div className="truncate font-medium text-text-primary">{log.recipient_email}</div>
+                                                    {log.sender_email && (
+                                                        <div className="truncate text-[10px] text-text-muted">
+                                                            De: {log.sender_email}
+                                                        </div>
+                                                    )}
+                                                </td>
                                                 <td className="px-4 py-3 text-text-secondary text-xs truncate max-w-[200px]">{log.subject}</td>
                                                 <td className="px-4 py-3 text-center text-text-muted text-xs">{log.retry_count}/{log.max_retries}</td>
                                                 <td className="px-4 py-3 text-center">
@@ -241,7 +252,8 @@ const EmailLogTable: React.FC = () => {
                                                                     <p className="text-text-muted mt-1 whitespace-pre-wrap">{log.body_preview}</p>
                                                                 </div>
                                                             )}
-                                                            <div className="flex gap-4 text-text-muted">
+                                                            <div className="flex flex-wrap gap-4 text-text-muted">
+                                                                {log.sender_email && <span>Remetente: {log.sender_email}</span>}
                                                                 {log.source_entity_id && <span>Entidade: {log.source_entity_id}</span>}
                                                                 {log.sent_at && <span>Enviado em: {formatDate(log.sent_at)}</span>}
                                                             </div>

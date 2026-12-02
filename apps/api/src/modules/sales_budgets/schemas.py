@@ -14,11 +14,15 @@ class ItemTypeEnum(str, Enum):
 
 class BudgetStatusEnum(str, Enum):
     EM_LANCAMENTO = "EM_LANCAMENTO"
+    EM_APROVACAO_INTERNA = "EM_APROVACAO_INTERNA"
+    EM_APROVACAO_CLIENTE = "EM_APROVACAO_CLIENTE"
+    EM_CADASTRO_CLIENTE = "EM_CADASTRO_CLIENTE"
     ENVIADO_APROVACAO = "ENVIADO_APROVACAO"
     RETORNADO_VENDEDOR = "RETORNADO_VENDEDOR"
     APROVADO = "APROVADO"
     CANCELADO = "CANCELADO"
     GANHO = "GANHO"
+    ENVIADO_ERP = "ENVIADO_ERP"
     PERDIDO = "PERDIDO"
 
 
@@ -358,6 +362,7 @@ class SalesBudgetApprovalOut(BaseModel):
     sales_budget_id: UUID
     tenant_id: str
     usuario_aprovador_id: str
+    usuario_aprovador_nome: Optional[str] = None
     cargo_aprovador: str
     data_aprovacao: datetime
     observacao: Optional[str] = None
@@ -382,6 +387,11 @@ class SalesBudgetOut(SalesBudgetBase):
     responsavel_ids: List[str] = []
     history: List[SalesBudgetHistoryOut] = []
     approvals: List[SalesBudgetApprovalOut] = []
+    inside_orcamento_id: Optional[int] = None
+    inside_cliente_id: Optional[int] = None
+    inside_prospect_id: Optional[int] = None
+    inside_synced_at: Optional[datetime] = None
+    inside_last_error: Optional[str] = None
     created_at: datetime
     updated_at: datetime
 
@@ -392,6 +402,7 @@ class SalesBudgetOut(SalesBudgetBase):
 
 class ExpressKitPricingRequest(BaseModel):
     opportunity_kit_id: UUID
+    sales_budget_id: Optional[UUID] = None
     sales_team_id: Optional[UUID] = None
     valor_final: Optional[Decimal] = None
     desconto_percentual: Optional[Decimal] = None
@@ -448,7 +459,8 @@ class ExpressSaleItemInput(BaseModel):
 
 class ExpressSaleSaveRequest(BaseModel):
     budget_id: Optional[UUID] = None
-    customer_id: str
+    customer_id: Optional[str] = None
+    customer_nome: Optional[str] = None
     sales_team_id: Optional[UUID] = None
     vendedor_id: Optional[str] = None
     forma_pagamento_id: Optional[UUID] = None
@@ -468,4 +480,19 @@ class ExpressAuthorizeManagerRequest(BaseModel):
 class ExpressFinalizeRequest(BaseModel):
     status: BudgetStatusEnum
     motivo_perda: Optional[str] = None
+    customer_id: Optional[str] = None
+    recipient_whatsapp: Optional[str] = None
+    recipient_email: Optional[str] = None
+    frontend_origin: Optional[str] = None
+
+
+class ExpressProposalSendRequest(BaseModel):
+    send_whatsapp: bool = False
+    recipient_whatsapp: Optional[str] = None
+    send_email: bool = False
+    recipient_email: Optional[str] = None
+    resumo_comercial: Optional[str] = None
+    custom_note: Optional[str] = None
+    frontend_origin: Optional[str] = None
+
 

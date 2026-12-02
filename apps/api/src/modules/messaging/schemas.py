@@ -15,11 +15,15 @@ class EmailStatus(str, Enum):
     RETRYING = "RETRYING"
     SENT = "SENT"
     FAILED = "FAILED"
+    BOUNCED = "BOUNCED"
 
 
 # --- EmailConfig Schemas ---
 
 class EmailConfigCreate(BaseModel):
+    account_label: Optional[str] = Field(None, max_length=120)
+    is_default: Optional[bool] = False
+    is_active: Optional[bool] = True
     smtp_host: str = Field(..., max_length=255)
     smtp_port: int = Field(default=587, ge=1, le=65535)
     smtp_user: str = Field(..., max_length=255)
@@ -39,6 +43,9 @@ class EmailConfigCreate(BaseModel):
 
 
 class EmailConfigUpdate(BaseModel):
+    account_label: Optional[str] = Field(None, max_length=120)
+    is_default: Optional[bool] = None
+    is_active: Optional[bool] = None
     smtp_host: Optional[str] = Field(None, max_length=255)
     smtp_port: Optional[int] = Field(None, ge=1, le=65535)
     smtp_user: Optional[str] = Field(None, max_length=255)
@@ -60,6 +67,8 @@ class EmailConfigUpdate(BaseModel):
 class EmailConfigResponse(BaseModel):
     id: str
     tenant_id: str
+    account_label: Optional[str] = None
+    is_default: bool = False
     smtp_host: str
     smtp_port: int
     smtp_user: str
@@ -74,6 +83,7 @@ class EmailConfigResponse(BaseModel):
     imap_user: Optional[str] = None
     imap_use_ssl: Optional[bool] = None
     imap_use_tls: Optional[bool] = None
+    has_imap_password: bool = False
 
     is_active: bool
     created_at: datetime
@@ -88,6 +98,7 @@ class EmailConfigResponse(BaseModel):
 class EmailTriggerCreate(BaseModel):
     action_key: str = Field(..., max_length=100)
     action_label: str = Field(..., max_length=255)
+    email_config_id: Optional[str] = None
     is_active: bool = True
     subject_template: str = Field(..., max_length=500)
     body_template: str
@@ -98,6 +109,7 @@ class EmailTriggerCreate(BaseModel):
 
 class EmailTriggerUpdate(BaseModel):
     action_label: Optional[str] = Field(None, max_length=255)
+    email_config_id: Optional[str] = None
     is_active: Optional[bool] = None
     subject_template: Optional[str] = Field(None, max_length=500)
     body_template: Optional[str] = None
@@ -109,6 +121,9 @@ class EmailTriggerUpdate(BaseModel):
 class EmailTriggerResponse(BaseModel):
     id: str
     tenant_id: str
+    email_config_id: Optional[str] = None
+    sender_email: Optional[str] = None
+    sender_label: Optional[str] = None
     action_key: str
     action_label: str
     is_active: bool
@@ -130,6 +145,8 @@ class EmailLogResponse(BaseModel):
     id: str
     tenant_id: str
     trigger_id: Optional[str] = None
+    email_config_id: Optional[str] = None
+    sender_email: Optional[str] = None
     action_key: str
     source_module: str
     source_entity_id: Optional[str] = None
@@ -144,6 +161,9 @@ class EmailLogResponse(BaseModel):
     max_retries: int
     next_retry_at: Optional[datetime] = None
     sent_at: Optional[datetime] = None
+    first_opened_at: Optional[datetime] = None
+    last_opened_at: Optional[datetime] = None
+    open_count: int = 0
     created_at: datetime
 
     class Config:
@@ -153,6 +173,7 @@ class EmailLogResponse(BaseModel):
 # --- Test Email Schema ---
 
 class EmailTestRequest(BaseModel):
+    config_id: Optional[str] = None
     recipient_email: EmailStr
     subject: Optional[str] = "Cerberus - E-mail de Teste"
     body: Optional[str] = "Este é um e-mail de teste enviado pelo Cerberus para validar a configuração SMTP."

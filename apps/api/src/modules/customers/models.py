@@ -3,7 +3,7 @@ from sqlalchemy.orm import relationship
 from src.core.base import Base
 from datetime import datetime
 import uuid
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import UUID, JSONB
 from typing import Optional
 
 # Explicitly ensure related models are registered in the mapper registry
@@ -44,6 +44,10 @@ class Customer(Base):
     # Relacionamentos com catálogo
     municipality_id = Column(String, ForeignKey("cities.id"))
     state_id = Column(String, ForeignKey("states.id"))
+    
+    # Dados completos da Ficha Cadastral (PF/PJ, Representantes, Local Monitorado, Contatos de Emergência, Anexos)
+    ficha_cadastral_data = Column(JSONB, nullable=True)
+    ficha_cadastral_updated_at = Column(DateTime(timezone=True), nullable=True)
     
     # Status e Auditoria
     active = Column(Boolean, default=True)

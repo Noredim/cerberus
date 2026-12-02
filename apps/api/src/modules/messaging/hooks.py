@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from src.modules.messaging.models import EmailTrigger
 from src.modules.messaging.service import (
-    get_active_config,
+    resolve_config_for_trigger,
     resolve_recipients,
     render_template,
     create_and_dispatch_email,
@@ -26,28 +26,10 @@ def emit_messaging_event(
 ) -> None:
     """
     Hook to be called from any module after an action.
-    Checks if there are active triggers for the action and dispatches emails.
-
-    Usage in routers:
-        from src.modules.messaging.hooks import emit_messaging_event
-
-        emit_messaging_event(
-            action_key="opportunity.created",
-            context={"nome": opp.name, "numero": opp.numero, "cliente": opp.customer_name},
-            source_module="oportunidades",
-            user=current_user,
-            db=db,
-            background_tasks=background_tasks,
-            source_entity_id=str(opp.id),
-        )
+    Checks if there are active triggers for the action and dispatches emails
+    using each trigger's selected EmailConfig (or the tenant's default active EmailConfig).
     """
     tenant_id = user.tenant_id
-
-    # Find active config for tenant
-    config = get_active_config(db, tenant_id)
-    if not config:
-        logger.debug(f"[Messaging] No active SMTP config for tenant={tenant_id}. Skipping.")
-        return
 
     # Find active triggers for this action
     triggers = db.query(EmailTrigger).filter(
@@ -61,6 +43,11 @@ def emit_messaging_event(
         return
 
     for trigger in triggers:
+        config = resolve_config_for_trigger(db, tenant_id, trigger)
+        if not config:
+            logger.debug(f"[Messaging] No active SMTP config resolved for trigger={trigger.id} (tenant={tenant_id}). Skipping.")
+            continue
+
         # Resolve recipients
         recipients = resolve_recipients(db, trigger, tenant_id)
 

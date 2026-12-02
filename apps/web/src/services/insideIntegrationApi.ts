@@ -196,6 +196,8 @@ export const insideIntegrationApi = {
             total_erp: number;
             vinculados: number;
             criados: number;
+            com_saldo_positivo?: number;
+            desvinculados_colisao?: number;
             saldo_total: number;
         };
         servicos_erp: {
@@ -223,6 +225,122 @@ export const insideIntegrationApi = {
         last_sync_at: string | null;
     }> => {
         const response = await api.get(`/companies/${companyId}/inside/multi-stock-summary`);
+        return response.data;
+    },
+
+    searchCatalogProdutos: async (
+        companyId: string,
+        params?: { search?: string; cod_produto?: number; page?: number; size?: number }
+    ): Promise<{
+        items: Array<{
+            cod_produto: number;
+            descricao: string;
+            unidade: string;
+            grupo_orcamento?: number;
+            cancelado: boolean;
+            produto_bloqueado: boolean;
+            em_operacao: boolean;
+        }>;
+        total: number;
+        page: number;
+        size: number;
+    }> => {
+        const response = await api.get(`/companies/${companyId}/inside/catalog/produtos`, { params });
+        return response.data;
+    },
+
+    searchCatalogServicos: async (
+        companyId: string,
+        params?: { search?: string; cod_servico?: number; page?: number; size?: number }
+    ): Promise<{
+        items: Array<{
+            cod_servico: number;
+            descricao: string;
+            valor_unitario: number;
+            inativo: boolean;
+            altera_descricao: boolean;
+            em_operacao: boolean;
+        }>;
+        total: number;
+        page: number;
+        size: number;
+    }> => {
+        const response = await api.get(`/companies/${companyId}/inside/catalog/servicos`, { params });
+        return response.data;
+    },
+
+    listProductsCorrelation: async (
+        companyId: string,
+        params?: { search?: string; only_pending?: boolean; limit?: number }
+    ): Promise<Array<{
+        product_id: string;
+        codigo: string;
+        nome: string;
+        ativo: boolean;
+        cod_produto_inside?: number | null;
+        saldo_stelmat: number;
+        is_correlated: boolean;
+    }>> => {
+        const response = await api.get(`/companies/${companyId}/inside/correlation/products-list`, { params });
+        return response.data;
+    },
+
+    linkProductCorrelation: async (
+        companyId: string,
+        payload: { product_id: string; cod_produto: number | null }
+    ): Promise<{
+        success: boolean;
+        message: string;
+        cod_produto?: number | null;
+        inside_descricao?: string;
+    }> => {
+        const response = await api.post(`/companies/${companyId}/inside/correlation/link-product`, payload);
+        return response.data;
+    },
+
+    listServicesCorrelation: async (
+        companyId: string,
+        params?: { search?: string; only_pending?: boolean }
+    ): Promise<Array<{
+        entity_type: 'KIT' | 'OWN_SERVICE' | 'PRODUCT_SERVICE';
+        entity_type_label: string;
+        entity_id: string;
+        codigo: string;
+        nome: string;
+        ativo: boolean;
+        cod_servico_inside?: number | null;
+        inside_descricao?: string | null;
+        inside_em_operacao?: boolean | null;
+        is_correlated: boolean;
+    }>> => {
+        const response = await api.get(`/companies/${companyId}/inside/correlation/services-list`, { params });
+        return response.data;
+    },
+
+    linkServiceCorrelation: async (
+        companyId: string,
+        payload: { entity_type: 'KIT' | 'OWN_SERVICE' | 'PRODUCT_SERVICE'; entity_id: string; cod_servico: number | null }
+    ): Promise<{
+        success: boolean;
+        message: string;
+        cod_servico?: number | null;
+        inside_descricao?: string;
+    }> => {
+        const response = await api.post(`/companies/${companyId}/inside/correlation/link-service`, payload);
+        return response.data;
+    },
+
+    sendSalesBudgetToInside: async (companyId: string, budgetId: string): Promise<{
+        success: boolean;
+        message: string;
+        inside_orcamento_id?: number | null;
+        inside_cliente_id?: number | null;
+        inside_prospect_id?: number | null;
+        produtos_enviados: number;
+        servicos_enviados: number;
+        synced_at?: string | null;
+    }> => {
+        const response = await api.post(`/companies/${companyId}/inside/send/sales-budget/${budgetId}`);
         return response.data;
     },
 };

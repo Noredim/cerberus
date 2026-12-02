@@ -20,6 +20,12 @@ class InsideServiceClient:
         if clean_url and not clean_url.startswith("http://") and not clean_url.startswith("https://"):
             clean_url = f"http://{clean_url}"
         
+        # Normaliza automaticamente URLs web do portal de indicadores para o host e porta da API Inside Service (:9394)
+        if ".indicadores.insidesistemas.net" in clean_url:
+            clean_url = clean_url.replace(".indicadores.insidesistemas.net", ".insidesistemas.net:9394")
+        elif "stelmat.insidesistemas.net" in clean_url and ":9394" not in clean_url and ":65191" not in clean_url:
+            clean_url = clean_url.replace("stelmat.insidesistemas.net", "stelmat.insidesistemas.net:9394")
+
         # Remove trailing /api if user added it to prevent /api/api/...
         if clean_url.endswith("/api"):
             clean_url = clean_url[:-4].rstrip("/")
@@ -95,28 +101,72 @@ class InsideServiceClient:
         path = "/api/integracoes-terceiros/forma-pagamento/listar-formas-pagamento"
         return self._execute_request("GET", path)
 
+    def consultar_configuracoes_prospect(
+        self,
+        cod_unidade: Optional[int] = None,
+    ) -> Tuple[int, Optional[Dict[str, Any]], int, Optional[str]]:
+        """Consulta atividades, origens, interesses e parâmetros de prospect da unidade."""
+        path = "/api/prospect-mobile/configuracoes"
+        params: Dict[str, Any] = {}
+        target_unidade = cod_unidade if cod_unidade is not None else self.cod_unidade
+        if target_unidade is not None and target_unidade > 0:
+            params["codUnidade"] = target_unidade
+        return self._execute_request("GET", path, params=params)
+
     def consultar_clientes(
         self,
         documento: Optional[str] = None,
         cod_cliente: Optional[int] = None,
         nome: Optional[str] = None,
+        cod_unidade: Optional[int] = None,
         pagina: int = 1,
         tamanho_pagina: int = 50,
     ) -> Tuple[int, Optional[Dict[str, Any]], int, Optional[str]]:
         """Consulta clientes existentes por documento (CPF/CNPJ), código ou nome."""
         path = "/api/integracoes-terceiros/cliente/consultar-clientes"
+        target_unidade = cod_unidade if cod_unidade is not None else (self.cod_unidade if self.cod_unidade is not None else 2606)
         params: Dict[str, Any] = {
+            "codUnidade": target_unidade,
             "pagina": pagina,
             "tamanhoPagina": tamanho_pagina,
+            "ordenarPor": "codCliente",
+            "decrescente": False,
         }
-        if self.cod_unidade is not None:
-            params["codUnidade"] = self.cod_unidade
         if documento:
             params["documento"] = documento
         if cod_cliente:
             params["codCliente"] = cod_cliente
         if nome:
             params["nome"] = nome
+
+        return self._execute_request("GET", path, params=params)
+
+    def listar_prospects(
+        self,
+        nome: Optional[str] = None,
+        convertido: Optional[bool] = False,
+        inativo: Optional[bool] = None,
+        cod_unidade: Optional[int] = None,
+        pagina: int = 1,
+        tamanho_pagina: int = 100,
+    ) -> Tuple[int, Optional[Dict[str, Any]], int, Optional[str]]:
+        """Lista prospects cadastrados para evitar duplicidade de CPF/CNPJ em aberto."""
+        path = "/api/integracoes-terceiros/prospects/listar-prospects"
+        params: Dict[str, Any] = {
+            "pagina": pagina,
+            "tamanhoPagina": tamanho_pagina,
+            "ordenarPor": "CodProspect",
+            "decrescente": True,
+        }
+        target_unidade = cod_unidade if cod_unidade is not None else self.cod_unidade
+        if target_unidade is not None and target_unidade > 0:
+            params["codUnidade"] = target_unidade
+        if nome:
+            params["nome"] = nome
+        if convertido is not None:
+            params["convertido"] = convertido
+        if inativo is not None:
+            params["inativo"] = inativo
 
         return self._execute_request("GET", path, params=params)
 
@@ -130,18 +180,20 @@ class InsideServiceClient:
         pagina: int = 1,
         tamanho_pagina: int = 50,
         descricao: Optional[str] = None,
-        cod_produto: Optional[str] = None,
+        cod_produto: Optional[Any] = None,
     ) -> Tuple[int, Optional[Dict[str, Any]], int, Optional[str]]:
         """Lista os produtos cadastrados de forma paginada."""
         path = "/api/integracoes-terceiros/produtos"
         params: Dict[str, Any] = {
             "pagina": pagina,
             "tamanhoPagina": tamanho_pagina,
+            "ordenarPor": "codProduto",
+            "decrescente": False,
         }
         if descricao:
             params["descricao"] = descricao
-        if cod_produto:
-            params["codProduto"] = cod_produto
+        if cod_produto is not None and str(cod_produto).strip() != "":
+            params["codProduto"] = int(cod_produto) if str(cod_produto).strip().isdigit() else cod_produto
 
         return self._execute_request("GET", path, params=params)
 
@@ -150,18 +202,20 @@ class InsideServiceClient:
         pagina: int = 1,
         tamanho_pagina: int = 50,
         descricao: Optional[str] = None,
-        cod_servico: Optional[str] = None,
+        cod_servico: Optional[Any] = None,
     ) -> Tuple[int, Optional[Dict[str, Any]], int, Optional[str]]:
         """Lista os serviços cadastrados de forma paginada."""
         path = "/api/integracoes-terceiros/servicos"
         params: Dict[str, Any] = {
             "pagina": pagina,
             "tamanhoPagina": tamanho_pagina,
+            "ordenarPor": "codServico",
+            "decrescente": False,
         }
         if descricao:
             params["descricao"] = descricao
-        if cod_servico:
-            params["codServico"] = cod_servico
+        if cod_servico is not None and str(cod_servico).strip() != "":
+            params["codServico"] = int(cod_servico) if str(cod_servico).strip().isdigit() else cod_servico
 
         return self._execute_request("GET", path, params=params)
 
@@ -276,9 +330,15 @@ class InsideEstoqueClient:
                         if target_empresa and str(target_empresa).upper() != "TODAS":
                             data = [d for d in data if str(d.get("empresa")) == str(target_empresa)]
                         # Filtrar por tipo de estoque se solicitado (ou permitir "TODOS")
-                        target_tipo = (tipo_estoque if tipo_estoque is not None else (self.tipo_padrao or "")).upper()
+                        target_tipo = (tipo_estoque if tipo_estoque is not None else (self.tipo_padrao or "")).strip().upper()
+                        if target_tipo in ("ESTOQUE NOVOS", "ESTOQUE - NOVOS", "ESTOQUE NOVO", "NOVO"):
+                            target_tipo = "NOVOS"
                         if target_tipo and target_tipo != "TODOS":
-                            data = [d for d in data if str(d.get("tipoEstoque", "")).upper() == target_tipo]
+                            data = [
+                                d for d in data
+                                if str(d.get("tipoEstoque", "")).strip().upper() == target_tipo
+                                or (target_tipo == "NOVOS" and str(d.get("tipoEstoque", "")).strip().upper() in ("NOVOS", "NOVO", "ESTOQUE NOVOS"))
+                            ]
                         # Filtrar por codProduto se fornecido
                         if cod_produto:
                             data = [d for d in data if str(d.get("codProduto")) == str(cod_produto)]

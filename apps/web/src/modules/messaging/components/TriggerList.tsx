@@ -1,10 +1,19 @@
 import React, { useState, useEffect } from 'react';
-import { Plus, Trash2, Edit2, ToggleLeft, ToggleRight, Loader2, Zap } from 'lucide-react';
-import { getTriggers, deleteTrigger, toggleTrigger } from '../../../services/messagingService';
+import { Plus, Trash2, Edit2, ToggleLeft, ToggleRight, Loader2, Zap, Mail } from 'lucide-react';
+import {
+    getTriggers,
+    deleteTrigger,
+    toggleTrigger,
+    getSmtpConfigs,
+    type SmtpConfigAccount,
+} from '../../../services/messagingService';
 import TriggerForm from './TriggerForm';
 
 interface Trigger {
     id: string;
+    email_config_id?: string | null;
+    sender_email?: string | null;
+    sender_label?: string | null;
     action_key: string;
     action_label: string;
     is_active: boolean;
@@ -18,6 +27,7 @@ interface Trigger {
 
 const TriggerList: React.FC = () => {
     const [triggers, setTriggers] = useState<Trigger[]>([]);
+    const [smtpAccounts, setSmtpAccounts] = useState<SmtpConfigAccount[]>([]);
     const [loading, setLoading] = useState(true);
     const [isFormOpen, setIsFormOpen] = useState(false);
     const [editingTrigger, setEditingTrigger] = useState<Trigger | null>(null);
@@ -25,8 +35,12 @@ const TriggerList: React.FC = () => {
     const loadTriggers = async () => {
         setLoading(true);
         try {
-            const data = await getTriggers();
+            const [data, configs] = await Promise.all([
+                getTriggers(),
+                getSmtpConfigs().catch(() => []),
+            ]);
             setTriggers(data);
+            setSmtpAccounts(configs || []);
         } catch (error) {
             console.error('Failed to load triggers', error);
         } finally {
@@ -150,9 +164,35 @@ const TriggerList: React.FC = () => {
                                     <p className="text-xs text-text-muted mt-1 truncate">
                                         Assunto: {trigger.subject_template}
                                     </p>
-                                    <p className="text-xs text-text-muted mt-0.5">
-                                        Destinatários: {recipientsLabel(trigger)}
-                                    </p>
+                                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-1 text-xs text-text-muted">
+                                        <span>Destinatários: {recipientsLabel(trigger)}</span>
+                                        <span className="inline-flex items-center gap-1 text-text-secondary font-medium">
+                                            <Mail className="w-3.5 h-3.5 text-brand-primary shrink-0" />
+                                            {(() => {
+                                                if (trigger.email_config_id && trigger.sender_email) {
+                                                    return (
+                                                        <span>
+                                                            Remetente:{' '}
+                                                            <strong className="text-text-primary">
+                                                                {trigger.sender_label || trigger.sender_email}
+                                                            </strong>{' '}
+                                                            &lt;{trigger.sender_email}&gt;
+                                                        </span>
+                                                    );
+                                                }
+                                                const def =
+                                                    smtpAccounts.find(a => a.is_default && a.is_active) ||
+                                                    smtpAccounts.find(a => a.is_active);
+                                                return def ? (
+                                                    <span>
+                                                        Remetente: Conta Padrão (&lt;{def.sender_email}&gt;)
+                                                    </span>
+                                                ) : (
+                                                    <span>Remetente: Conta Padrão</span>
+                                                );
+                                            })()}
+                                        </span>
+                                    </div>
                                 </div>
 
                                 <div className="flex items-center gap-1 shrink-0">

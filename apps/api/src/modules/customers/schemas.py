@@ -177,6 +177,8 @@ class CustomerOut(BaseModel):
     state_id: Optional[str] = None
     
     active: Optional[bool] = True
+    ficha_cadastral_data: Optional[dict] = None
+    ficha_cadastral_updated_at: Optional[datetime] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
     city_nome: Optional[str] = None

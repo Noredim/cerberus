@@ -74,6 +74,8 @@ export interface Product {
     inside_cached_preco?: number | null;
     inside_cached_raw?: any | null;
     data_ultima_entrada?: string | null;
+    ultimo_preco_compra?: number | null;
+    data_ultimo_preco?: string | null;
     correlated_product_id?: string | null;
     inside_stocks?: ProductInsideStock[];
 }

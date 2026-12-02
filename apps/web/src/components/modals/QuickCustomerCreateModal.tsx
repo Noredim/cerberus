@@ -19,6 +19,7 @@ interface QuickCustomerCreateModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess: (customer: any) => void;
+  initialName?: string;
 }
 
 export function isValidCpf(cpf: string): boolean {
@@ -57,6 +58,7 @@ export function QuickCustomerCreateModal({
   isOpen,
   onClose,
   onSuccess,
+  initialName,
 }: QuickCustomerCreateModalProps) {
   const [loading, setLoading] = useState(false);
   const [lookupLoading, setLookupLoading] = useState(false);
@@ -85,7 +87,14 @@ export function QuickCustomerCreateModal({
   useEffect(() => {
     if (!isOpen) return;
     api.get('/catalog/states').then(res => setStates(res.data)).catch(console.error);
-  }, [isOpen]);
+    if (initialName && initialName.trim()) {
+      setFormData(prev => ({
+        ...prev,
+        razao_social: prev.razao_social || initialName.trim(),
+        nome_fantasia: prev.nome_fantasia || initialName.trim(),
+      }));
+    }
+  }, [isOpen, initialName]);
 
   const fetchCities = async (stateId: string) => {
     if (!stateId) { setCities([]); return; }

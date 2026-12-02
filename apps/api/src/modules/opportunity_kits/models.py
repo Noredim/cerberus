@@ -25,6 +25,8 @@ class OpportunityKit(Base):
     # Dados Gerais
     nome_kit = Column(String(255), nullable=False)
     descricao_kit = Column(Text, nullable=True)
+    codigo_service = Column(Integer, nullable=True, index=True)  # Inside ERP codServico (para Kits de Serviço / Recorrência)
+    ativo = Column(Boolean, nullable=False, server_default="true", default=True)
     quantidade_kits = Column(Integer, nullable=False, default=1)
     tipo_contrato = Column(String(50), nullable=False)  # COMODATO, LOCACAO, VENDA_EQUIPAMENTOS, INSTALACAO
     tipo_precificacao = Column(String(50), nullable=False, server_default="DINAMICO_CUSTO", default="DINAMICO_CUSTO")  # DINAMICO_CUSTO, PRECO_FIXO

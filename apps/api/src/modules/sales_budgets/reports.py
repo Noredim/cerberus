@@ -671,19 +671,64 @@ class OpportunitiesReportService:
                 detail="Não existem orçamentos de fornecedores vinculados para gerar o relatório."
             )
 
-        # Build tax lookup map: product_id -> {difal, st, source}
+        # Build tax lookup map: product_id -> {difal, st, ipi, frete, is_inside_erp, source}
         opp_product_taxes = {}
+        from src.modules.sales_budgets.service import calculate_product_cost_composition
+
+        # A0. Direct items in opportunity.items
+        for item in opportunity.items:
+            if not item.opportunity_kit_id and item.product_id:
+                comp_item = calculate_product_cost_composition(
+                    db,
+                    str(item.product_id),
+                    opportunity.tenant_id,
+                    "REVENDA",
+                    sales_company_id=str(opportunity.company_id) if opportunity.company_id else None,
+                    sales_budget_id=str(opportunity.id),
+                    required_qty=float(item.quantidade or 1.0),
+                )
+                if comp_item:
+                    opp_product_taxes[item.product_id] = {
+                        "difal": float(comp_item.get("difal_unitario") or 0.0),
+                        "st": float(comp_item.get("icms_st_final") or 0.0),
+                        "ipi": float(comp_item.get("ipi_unitario") or 0.0),
+                        "frete": float(comp_item.get("frete_cif_unitario") or 0.0),
+                        "is_inside_erp": bool(comp_item.get("is_inside_erp")),
+                        "source": "opportunity_item",
+                    }
         
         # A. Direct items in opportunity.rental_items
         for item in opportunity.rental_items:
             if not item.opportunity_kit_id and item.product_id:
-                difal = float(item.difal_unit) if item.difal_unit is not None else 0.0
-                st = float(item.icms_st_unit) if item.icms_st_unit is not None else 0.0
-                opp_product_taxes[item.product_id] = {
-                    "difal": difal,
-                    "st": st,
-                    "source": "opportunity_item"
-                }
+                comp_item = calculate_product_cost_composition(
+                    db,
+                    str(item.product_id),
+                    opportunity.tenant_id,
+                    "USO_CONSUMO",
+                    sales_company_id=str(opportunity.company_id) if opportunity.company_id else None,
+                    sales_budget_id=str(opportunity.id),
+                    required_qty=float(item.quantidade or 1.0),
+                )
+                if comp_item:
+                    opp_product_taxes[item.product_id] = {
+                        "difal": float(comp_item.get("difal_unitario") or 0.0),
+                        "st": float(comp_item.get("icms_st_final") or 0.0),
+                        "ipi": float(comp_item.get("ipi_unitario") or 0.0),
+                        "frete": float(comp_item.get("frete_cif_unitario") or 0.0),
+                        "is_inside_erp": bool(comp_item.get("is_inside_erp")),
+                        "source": "opportunity_item",
+                    }
+                else:
+                    difal = float(item.difal_unit) if item.difal_unit is not None else 0.0
+                    st = float(item.icms_st_unit) if item.icms_st_unit is not None else 0.0
+                    opp_product_taxes[item.product_id] = {
+                        "difal": difal,
+                        "st": st,
+                        "ipi": float(getattr(item, "ipi_unit", 0.0) or 0.0),
+                        "frete": float(getattr(item, "frete_unit", 0.0) or 0.0),
+                        "is_inside_erp": False,
+                        "source": "opportunity_item"
+                    }
 
         # B. Kit items (both in opportunity.items and opportunity.rental_items)
         from src.modules.opportunity_kits.service import OpportunityKitService
@@ -718,9 +763,14 @@ class OpportunitiesReportService:
                             p_uuid = UUID(p_id) if isinstance(p_id, str) else p_id
                             difal_val = float(item_sum.get("difal_unitario") or 0.0)
                             st_val = float(item_sum.get("icms_st_unitario") or 0.0)
+                            ipi_val = float(item_sum.get("ipi_unit") or 0.0)
+                            frete_val = float(item_sum.get("frete_cif_unit") or 0.0)
                             opp_product_taxes[p_uuid] = {
                                 "difal": difal_val,
                                 "st": st_val,
+                                "ipi": ipi_val,
+                                "frete": frete_val,
+                                "is_inside_erp": bool(difal_val == 0.0 and st_val == 0.0 and ipi_val == 0.0 and frete_val == 0.0),
                                 "source": "opportunity_kit"
                             }
                 except Exception as e:
@@ -729,6 +779,9 @@ class OpportunitiesReportService:
         # Helper to retrieve purchase tax unit breakdown for a product
         def get_purchase_tax_breakdown(prod_id, pb_item):
             tax_info = opp_product_taxes.get(prod_id)
+            if tax_info and tax_info.get("is_inside_erp"):
+                return 0.0, 0.0, 0.0, "inside_erp"
+
             origem = None
             difal = 0.0
             st = 0.0
@@ -737,6 +790,7 @@ class OpportunitiesReportService:
             if tax_info:
                 difal = tax_info["difal"]
                 st = tax_info["st"]
+                ipi = float(tax_info.get("ipi", 0.0) or 0.0)
                 origem = tax_info["source"]
             
             if difal == 0.0 and pb_item and pb_item.difal_unitario is not None and float(pb_item.difal_unitario) > 0.0:
@@ -746,7 +800,7 @@ class OpportunitiesReportService:
                 st = float(pb_item.st_unitario)
                 origem = "purchase_budget"
                 
-            if pb_item and pb_item.ipi_valor is not None and float(pb_item.ipi_valor) > 0.0:
+            if ipi == 0.0 and pb_item and pb_item.ipi_valor is not None and float(pb_item.ipi_valor) > 0.0:
                 pb_qty = float(pb_item.quantidade) if float(pb_item.quantidade) > 0 else 1.0
                 ipi = float(pb_item.ipi_valor) / pb_qty
             
@@ -879,10 +933,12 @@ class OpportunitiesReportService:
                 opp_qty = prod_calc["qty"]
 
                 # Proportional Freight Calculation
+                tax_info_for_prod = opp_product_taxes.get(pb_item.product_id) or {}
                 frete_unit = 0.0
-                if pb_item.frete_valor is not None and float(pb_item.frete_valor) > 0.0:
-                    pb_qty = float(pb_item.quantidade) if float(pb_item.quantidade) > 0 else 1.0
-                    frete_unit = float(pb_item.frete_valor) / pb_qty
+                if not tax_info_for_prod.get("is_inside_erp"):
+                    if pb_item.frete_valor is not None and float(pb_item.frete_valor) > 0.0:
+                        pb_qty = float(pb_item.quantidade) if float(pb_item.quantidade) > 0 else 1.0
+                        frete_unit = float(pb_item.frete_valor) / pb_qty
                 frete_total = frete_unit * opp_qty
 
                 val_final = prod_calc["cost_total"]
@@ -1459,19 +1515,43 @@ class OpportunitiesReportService:
                 return re.sub(r"\D", "", val)
             is_same_cnpj = clean_cnpj(opportunity.company.cnpj) == clean_cnpj(opportunity.customer.cnpj)
 
-        # Build tax lookup map: product_id -> {difal, st, source}
+        # Build tax lookup map: product_id -> {difal, st, ipi, frete, is_inside_erp, source}
         opp_product_taxes = {}
+        from src.modules.sales_budgets.service import calculate_product_cost_composition
         
         # A. Direct items in opportunity.items
         for item in opportunity.items:
             if not item.opportunity_kit_id and item.product_id:
-                difal = float(getattr(item, "difal_unit", 0.0) or 0.0)
-                st = float(getattr(item, "icms_st_unit", 0.0) or 0.0)
-                opp_product_taxes[item.product_id] = {
-                    "difal": difal,
-                    "st": st,
-                    "source": "opportunity_item"
-                }
+                comp_item = calculate_product_cost_composition(
+                    db,
+                    str(item.product_id),
+                    opportunity.tenant_id,
+                    "REVENDA",
+                    sales_company_id=str(opportunity.company_id) if opportunity.company_id else None,
+                    sales_budget_id=str(opportunity.id),
+                    required_qty=float(item.quantidade or 1.0),
+                )
+                if comp_item:
+                    opp_product_taxes[item.product_id] = {
+                        "difal": float(comp_item.get("difal_unitario") or 0.0),
+                        "st": float(comp_item.get("icms_st_final") or 0.0),
+                        "ipi": float(comp_item.get("ipi_unitario") or 0.0),
+                        "frete": float(comp_item.get("frete_cif_unitario") or 0.0),
+                        "base_unitario": float(comp_item.get("base_unitario") or 0.0),
+                        "is_inside_erp": bool(comp_item.get("is_inside_erp")),
+                        "source": "opportunity_item"
+                    }
+                else:
+                    difal = float(getattr(item, "difal_unit", 0.0) or 0.0)
+                    st = float(getattr(item, "icms_st_unit", 0.0) or 0.0)
+                    opp_product_taxes[item.product_id] = {
+                        "difal": difal,
+                        "st": st,
+                        "ipi": 0.0,
+                        "frete": 0.0,
+                        "is_inside_erp": False,
+                        "source": "opportunity_item"
+                    }
 
         # B. Kit items in opportunity.items
         kit_service = OpportunityKitService(db)
@@ -1494,9 +1574,14 @@ class OpportunitiesReportService:
                             p_uuid = UUID(p_id) if isinstance(p_id, str) else p_id
                             difal_val = float(item_sum.get("difal_unitario") or 0.0)
                             st_val = float(item_sum.get("icms_st_unitario") or 0.0)
+                            ipi_val = float(item_sum.get("ipi_unit") or 0.0)
+                            frete_val = float(item_sum.get("frete_cif_unit") or 0.0)
                             opp_product_taxes[p_uuid] = {
                                 "difal": difal_val,
                                 "st": st_val,
+                                "ipi": ipi_val,
+                                "frete": frete_val,
+                                "is_inside_erp": bool(difal_val == 0.0 and st_val == 0.0 and ipi_val == 0.0 and frete_val == 0.0),
                                 "source": "opportunity_kit"
                             }
                 except Exception as e:
@@ -1540,6 +1625,9 @@ class OpportunitiesReportService:
         # Helper to retrieve purchase tax unit breakdown for a product
         def get_purchase_tax_breakdown(prod_id, pb_item):
             tax_info = opp_product_taxes.get(prod_id)
+            if tax_info and tax_info.get("is_inside_erp"):
+                return 0.0, 0.0, 0.0, "inside_erp"
+
             origem = None
             difal = 0.0
             st = 0.0
@@ -1548,6 +1636,7 @@ class OpportunitiesReportService:
             if tax_info:
                 difal = tax_info["difal"]
                 st = tax_info["st"]
+                ipi = float(tax_info.get("ipi", 0.0) or 0.0)
                 origem = tax_info["source"]
             
             # Fallback to purchase budget item if zero/missing
@@ -1558,7 +1647,7 @@ class OpportunitiesReportService:
                 st = float(pb_item.st_unitario)
                 origem = "purchase_budget"
                 
-            if pb_item and pb_item.ipi_valor is not None and float(pb_item.ipi_valor) > 0.0:
+            if ipi == 0.0 and pb_item and pb_item.ipi_valor is not None and float(pb_item.ipi_valor) > 0.0:
                 pb_qty = float(pb_item.quantidade) if float(pb_item.quantidade) > 0 else 1.0
                 ipi = float(pb_item.ipi_valor) / pb_qty
             
@@ -1594,8 +1683,13 @@ class OpportunitiesReportService:
                 pb_item = pb_info["pb_item"] if pb_info else None
                 
                 difal_unit, st_unit, ipi_unit, origem_imposto = get_purchase_tax_breakdown(item.product_id, pb_item)
-                frete_compra_unit = float(pb_item.frete_valor) / float(pb_item.quantidade) if (pb_item and pb_item.frete_valor and pb_item.quantidade > 0) else 0.0
-                custo_unit = (float(pb_item.valor_unitario) if pb_item else float(item.custo_unit_base or 0.0)) + frete_compra_unit
+                tax_info_direct = opp_product_taxes.get(item.product_id) or {}
+                if tax_info_direct.get("is_inside_erp"):
+                    frete_compra_unit = 0.0
+                    custo_unit = float(tax_info_direct.get("base_unitario") or item.custo_unit_base or 0.0)
+                else:
+                    frete_compra_unit = float(pb_item.frete_valor) / float(pb_item.quantidade) if (pb_item and pb_item.frete_valor and pb_item.quantidade > 0) else float(tax_info_direct.get("frete") or 0.0)
+                    custo_unit = (float(pb_item.valor_unitario) if pb_item else float(tax_info_direct.get("base_unitario") or item.custo_unit_base or 0.0)) + frete_compra_unit
                 purchase_tax_unit = difal_unit + st_unit + ipi_unit
                 
                 # Accumulate freight
@@ -3201,17 +3295,40 @@ class OpportunitiesReportService:
             PurchaseBudget.tenant_id == current_user.tenant_id
         ).all()
 
-        # Build tax lookup map: product_id -> {difal, st, source}
+        # Build tax lookup map: product_id -> {difal, st, ipi, frete, is_inside_erp, source}
         opp_product_taxes = {}
+        from src.modules.sales_budgets.service import calculate_product_cost_composition
         for item in opportunity.rental_items:
             if not item.opportunity_kit_id and item.product_id:
-                difal = float(item.difal_unit) if item.difal_unit is not None else 0.0
-                st = float(item.icms_st_unit) if item.icms_st_unit is not None else 0.0
-                opp_product_taxes[item.product_id] = {
-                    "difal": difal,
-                    "st": st,
-                    "source": "opportunity_item"
-                }
+                comp_item = calculate_product_cost_composition(
+                    db,
+                    str(item.product_id),
+                    opportunity.tenant_id,
+                    "USO_CONSUMO",
+                    sales_company_id=str(opportunity.company_id) if opportunity.company_id else None,
+                    sales_budget_id=str(opportunity.id),
+                    required_qty=float(item.quantidade or 1.0),
+                )
+                if comp_item:
+                    opp_product_taxes[item.product_id] = {
+                        "difal": float(comp_item.get("difal_unitario") or 0.0),
+                        "st": float(comp_item.get("icms_st_final") or 0.0),
+                        "ipi": float(comp_item.get("ipi_unitario") or 0.0),
+                        "frete": float(comp_item.get("frete_cif_unitario") or 0.0),
+                        "is_inside_erp": bool(comp_item.get("is_inside_erp")),
+                        "source": "opportunity_item"
+                    }
+                else:
+                    difal = float(item.difal_unit) if item.difal_unit is not None else 0.0
+                    st = float(item.icms_st_unit) if item.icms_st_unit is not None else 0.0
+                    opp_product_taxes[item.product_id] = {
+                        "difal": difal,
+                        "st": st,
+                        "ipi": float(getattr(item, "ipi_unit", 0.0) or 0.0),
+                        "frete": float(getattr(item, "frete_unit", 0.0) or 0.0),
+                        "is_inside_erp": False,
+                        "source": "opportunity_item"
+                    }
 
         # Kit items
         kit_service = OpportunityKitService(db)
@@ -3237,9 +3354,14 @@ class OpportunitiesReportService:
                             p_uuid = UUID(p_id) if isinstance(p_id, str) else p_id
                             difal_val = float(item_sum.get("difal_unitario") or 0.0)
                             st_val = float(item_sum.get("icms_st_unitario") or 0.0)
+                            ipi_val = float(item_sum.get("ipi_unit") or 0.0)
+                            frete_val = float(item_sum.get("frete_cif_unit") or 0.0)
                             opp_product_taxes[p_uuid] = {
                                 "difal": difal_val,
                                 "st": st_val,
+                                "ipi": ipi_val,
+                                "frete": frete_val,
+                                "is_inside_erp": bool(difal_val == 0.0 and st_val == 0.0 and ipi_val == 0.0 and frete_val == 0.0),
                                 "source": "opportunity_kit"
                             }
                 except Exception as e:
@@ -3262,6 +3384,9 @@ class OpportunitiesReportService:
         # Helper to retrieve purchase tax unit breakdown for a product
         def get_purchase_tax_breakdown(prod_id, pb_item):
             tax_info = opp_product_taxes.get(prod_id)
+            if tax_info and tax_info.get("is_inside_erp"):
+                return 0.0, 0.0, 0.0, "inside_erp"
+
             origem = None
             difal = 0.0
             st = 0.0
@@ -3270,6 +3395,7 @@ class OpportunitiesReportService:
             if tax_info:
                 difal = tax_info["difal"]
                 st = tax_info["st"]
+                ipi = float(tax_info.get("ipi", 0.0) or 0.0)
                 origem = tax_info["source"]
             
             if difal == 0.0 and pb_item and pb_item.difal_unitario is not None and float(pb_item.difal_unitario) > 0.0:
@@ -3279,7 +3405,7 @@ class OpportunitiesReportService:
                 st = float(pb_item.st_unitario)
                 origem = "purchase_budget"
                 
-            if pb_item and pb_item.ipi_valor is not None and float(pb_item.ipi_valor) > 0.0:
+            if ipi == 0.0 and pb_item and pb_item.ipi_valor is not None and float(pb_item.ipi_valor) > 0.0:
                 pb_qty = float(pb_item.quantidade) if float(pb_item.quantidade) > 0 else 1.0
                 ipi = float(pb_item.ipi_valor) / pb_qty
             

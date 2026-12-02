@@ -28,8 +28,14 @@ export function BudgetForm() {
   const [saving, setSaving] = useState(false);
 
   // Cabecalho state
+  const defaultPlus30Days = () => {
+    const d = new Date();
+    d.setDate(d.getDate() + 30);
+    return d.toISOString().slice(0, 10);
+  };
   const [numeroOrcamento, setNumeroOrcamento] = useState('');
   const [dataOrcamento, setDataOrcamento] = useState(new Date().toISOString().slice(0, 10));
+  const [validade, setValidade] = useState(defaultPlus30Days);
   const [vendedorNome, setVendedorNome] = useState('');
   const [vendedorTelefone, setVendedorTelefone] = useState('');
   const [vendedorEmail, setVendedorEmail] = useState('');
@@ -117,7 +123,17 @@ export function BudgetForm() {
       const b = response.data;
       
       setNumeroOrcamento(b.numero_orcamento || '');
-      setDataOrcamento(b.data_orcamento ? new Date(b.data_orcamento).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10));
+      const orcDateStr = b.data_orcamento ? new Date(b.data_orcamento).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10);
+      setDataOrcamento(orcDateStr);
+      if (b.validade) {
+        setValidade(new Date(b.validade).toISOString().slice(0, 10));
+      } else if (b.data_vencimento_inicial) {
+        setValidade(new Date(b.data_vencimento_inicial).toISOString().slice(0, 10));
+      } else {
+        const fallbackVal = new Date(orcDateStr);
+        fallbackVal.setDate(fallbackVal.getDate() + 30);
+        setValidade(fallbackVal.toISOString().slice(0, 10));
+      }
       setVendedorNome(b.vendedor_nome || '');
       setVendedorTelefone(b.vendedor_telefone || '');
       setVendedorEmail(b.vendedor_email || '');
@@ -179,6 +195,7 @@ export function BudgetForm() {
     const payload = {
       numero_orcamento: numeroOrcamento,
       data_orcamento: dataOrcamento,
+      validade: validade || null,
       vendedor_nome: vendedorNome,
       vendedor_telefone: vendedorTelefone,
       vendedor_email: vendedorEmail,
@@ -325,7 +342,17 @@ export function BudgetForm() {
               />
             </div>
 
-            <div className="lg:col-span-2">
+            <div>
+              <label className="block text-sm font-medium text-text-primary mb-1.5">Validade da Cotação</label>
+              <input 
+                type="date" 
+                className="input-primary w-full" 
+                value={validade} 
+                onChange={e => setValidade(e.target.value)} 
+              />
+            </div>
+
+            <div>
               <div className="flex items-center justify-between mb-1.5">
                 <label className="block text-sm font-medium text-text-primary">Fornecedor</label>
                 <button 

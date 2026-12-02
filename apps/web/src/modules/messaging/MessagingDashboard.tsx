@@ -1,13 +1,15 @@
 import React, { useState } from 'react';
-import { Mail, Zap, ScrollText } from 'lucide-react';
+import { Mail, Zap, ScrollText, QrCode } from 'lucide-react';
 import SmtpConfigForm from './components/SmtpConfigForm';
 import TriggerList from './components/TriggerList';
 import EmailLogTable from './components/EmailLogTable';
+import WhatsAppConfigTab from './components/WhatsAppConfigTab';
 
-type TabKey = 'config' | 'triggers' | 'logs';
+type TabKey = 'config' | 'whatsapp' | 'triggers' | 'logs';
 
 const TABS: { key: TabKey; label: string; icon: React.ReactNode }[] = [
-    { key: 'config', label: 'Configuração SMTP', icon: <Mail className="w-4 h-4" /> },
+    { key: 'config', label: 'Configuração SMTP (E-mail)', icon: <Mail className="w-4 h-4" /> },
+    { key: 'whatsapp', label: 'Configuração WhatsApp (QR Code)', icon: <QrCode className="w-4 h-4" /> },
     { key: 'triggers', label: 'Triggers de E-mail', icon: <Zap className="w-4 h-4" /> },
     { key: 'logs', label: 'Logs de Envio', icon: <ScrollText className="w-4 h-4" /> },
 ];
@@ -51,6 +53,7 @@ const MessagingDashboard: React.FC = () => {
             {/* Tab Content */}
             <div className="min-h-[400px]">
                 {activeTab === 'config' && <SmtpConfigForm />}
+                {activeTab === 'whatsapp' && <WhatsAppConfigTab />}
                 {activeTab === 'triggers' && <TriggerList />}
                 {activeTab === 'logs' && <EmailLogTable />}
             </div>

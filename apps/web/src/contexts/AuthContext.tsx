@@ -10,6 +10,7 @@ interface User {
     email: string;
     roles: string[];
     is_lead_admin?: boolean;
+    is_analista_cadastro?: boolean;
     profile_picture?: string | null;
 }
 
@@ -31,6 +32,7 @@ interface AuthContextData {
     userCompanies: UserCompany[];
     activeCompanyId: string | null;
     setActiveCompany: (companyId: string) => void;
+    refreshUser: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextData>({} as AuthContextData);
@@ -102,6 +104,20 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         }
     };
 
+    const refreshUser = async () => {
+        try {
+            const token = sessionStorage.getItem('@Cerberus:token');
+            if (!token) return;
+            const { data } = await api.get<User>('/auth/me', {
+                headers: { Authorization: `Bearer ${token}` },
+            });
+            sessionStorage.setItem('@Cerberus:user', JSON.stringify(data));
+            setUser(data);
+        } catch (err) {
+            console.error('Failed to refresh current user profile', err);
+        }
+    };
+
     useEffect(() => {
         const storedToken = sessionStorage.getItem('@Cerberus:token');
         const storedUser = sessionStorage.getItem('@Cerberus:user');
@@ -109,6 +125,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         if (storedToken && storedUser) {
             try {
                 setUser(JSON.parse(storedUser));
+                refreshUser();
                 fetchCompanies().finally(() => setIsLoading(false));
             } catch (e) {
                 console.error('Failed to parse user session', e);
@@ -160,7 +177,8 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             isLoading,
             userCompanies,
             activeCompanyId,
-            setActiveCompany
+            setActiveCompany,
+            refreshUser,
         }}>
             {children}
             {showReauthModal && user && (

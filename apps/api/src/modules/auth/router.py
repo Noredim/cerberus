@@ -39,6 +39,7 @@ def get_me(current_user: User = Depends(get_current_user)):
         "tenant_id": current_user.tenant_id,
         "is_active": current_user.is_active,
         "is_lead_admin": bool(getattr(current_user, "is_lead_admin", False)),
+        "is_analista_cadastro": bool(getattr(current_user, "is_analista_cadastro", False)),
         "profile_picture": current_user.profile_picture,
         "roles": [role.role.name for role in current_user.roles]
     }

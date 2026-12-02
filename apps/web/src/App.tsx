@@ -10,6 +10,7 @@ const Shell = lazy(() => import('./components/layout/Shell'));
 const Login = lazy(() => import('./modules/auth/Login'));
 const SelectCompany = lazy(() => import('./modules/auth/SelectCompany'));
 const PublicLandingPage = lazy(() => import('./modules/marketing/public/PublicLandingPage').then(m => ({ default: m.PublicLandingPage })));
+const PublicCustomerOnboardingPage = lazy(() => import('./modules/express_sales/public/PublicCustomerOnboardingPage').then(m => ({ default: m.PublicCustomerOnboardingPage })));
 const GoogleCallback = lazy(() => import('./modules/integrations/GoogleCallback').then(m => ({ default: m.GoogleCallback })));
 
 // Admin & App Dashboard
@@ -57,6 +58,7 @@ const SalesBudgetList = lazy(() => import('./modules/sales_budgets/SalesBudgetLi
 const SalesBudgetForm = lazy(() => import('./modules/sales_budgets/SalesBudgetForm').then(m => ({ default: m.SalesBudgetForm })));
 const ExpressSalesList = lazy(() => import('./modules/express_sales/ExpressSalesList'));
 const ExpressSalesForm = lazy(() => import('./modules/express_sales/ExpressSalesForm'));
+const CustomerOnboardingAnalysisList = lazy(() => import('./modules/express_sales/CustomerOnboardingAnalysisList'));
 const OpportunityKitList = lazy(() => import('./modules/opportunity_kits/OpportunityKitList').then(m => ({ default: m.OpportunityKitList })));
 const OpportunityKitForm = lazy(() => import('./modules/opportunity_kits/OpportunityKitForm').then(m => ({ default: m.OpportunityKitForm })));
 const SolutionAnalysisList = lazy(() => import('./modules/solution_analysis/SolutionAnalysisList').then(m => ({ default: m.SolutionAnalysisList })));
@@ -124,6 +126,44 @@ const ProtectedRoute = () => {
                  </p>
              </div>
          </div>
+      );
+  }
+
+  // Regra estrita: Tela Comercial -> Análise de Cliente exige flag is_analista_cadastro (inclusive para ADMIN)
+  const isAnalistaCadastro = Boolean(user?.is_analista_cadastro);
+  if (path === '/comercial/analise-clientes' || path.startsWith('/comercial/analise-clientes/')) {
+      if (!isAnalistaCadastro) {
+          return (
+             <div className="min-h-screen bg-bg-deep flex items-center justify-center p-4 text-center">
+                 <div className="bg-bg-surface p-8 rounded-lg border border-border-subtle max-w-md">
+                     <div className="bg-brand-danger/10 p-3 rounded-full mb-4 mx-auto w-fit">
+                         <ServerOff className="w-8 h-8 text-brand-danger" />
+                     </div>
+                     <h2 className="text-xl font-bold text-text-primary mb-2">Acesso Restrito</h2>
+                     <p className="text-sm text-text-muted">
+                         Esta tela requer a permissão <strong>Analista de Cadastro</strong> habilitada no cadastro do seu usuário.
+                     </p>
+                 </div>
+             </div>
+          );
+      }
+      return (
+        <Suspense fallback={<PageLoadingFallback />}>
+          <Shell>
+            <Outlet />
+          </Shell>
+        </Suspense>
+      );
+  }
+
+  // Se Analista de Cadastro abrir uma Venda Express para consulta documental, liberar leitura
+  if (isAnalistaCadastro && path.startsWith('/comercial/vendas-express/')) {
+      return (
+        <Suspense fallback={<PageLoadingFallback />}>
+          <Shell>
+            <Outlet />
+          </Shell>
+        </Suspense>
       );
   }
 
@@ -252,6 +292,7 @@ function App() {
           <Routes>
             <Route path="/login" element={<Login />} />
             <Route path="/lp/:slug" element={<PublicLandingPage />} />
+            <Route path="/ficha-cadastral/:token" element={<PublicCustomerOnboardingPage />} />
             <Route path="/integrations/google/callback" element={<GoogleCallback />} />
 
             <Route element={<ProtectedRoute />}>
@@ -330,10 +371,11 @@ function App() {
               <Route path="/orcamentos-vendas/novo" element={<SalesBudgetForm />} />
               <Route path="/orcamentos-vendas/:id" element={<SalesBudgetForm />} />
 
-              {/* Vendas Express / Varejo */}
+              {/* Vendas Express / Varejo & Análise de Cliente */}
               <Route path="/comercial/vendas-express" element={<ExpressSalesList />} />
               <Route path="/comercial/vendas-express/novo" element={<ExpressSalesForm />} />
               <Route path="/comercial/vendas-express/:id" element={<ExpressSalesForm />} />
+              <Route path="/comercial/analise-clientes" element={<CustomerOnboardingAnalysisList />} />
 
               {/* Opportunity Kits */}
               <Route path="/cadastros/kits" element={<OpportunityKitList />} />

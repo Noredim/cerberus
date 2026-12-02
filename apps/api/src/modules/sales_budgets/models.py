@@ -15,7 +15,8 @@ class SalesBudget(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     tenant_id = Column(String, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)
     company_id = Column(UUID(as_uuid=True), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
-    customer_id = Column(String, ForeignKey("customers.id", ondelete="CASCADE"), nullable=False, index=True)
+    customer_id = Column(String, ForeignKey("customers.id", ondelete="CASCADE"), nullable=True, index=True)
+    cliente_nome_avulso = Column(String(255), nullable=True)
     vendedor_id = Column(String, ForeignKey("professionals.id", ondelete="SET NULL"), nullable=True, index=True)
     forma_pagamento_id = Column(UUID(as_uuid=True), ForeignKey("formas_pagamento.id", ondelete="SET NULL"), nullable=True, index=True)
     data_vencimento_inicial = Column(DateTime(timezone=True), nullable=True)
@@ -28,7 +29,7 @@ class SalesBudget(Base):
     titulo = Column(String(255), nullable=False)
     observacoes = Column(Text, nullable=True)
     data_orcamento = Column(DateTime(timezone=True), nullable=False, default=func.now())
-    status = Column(String(20), nullable=False, default="EM_LANCAMENTO")  # EM_LANCAMENTO, ENVIADO_APROVACAO, RETORNADO_VENDEDOR, APROVADO, CANCELADO, GANHO
+    status = Column(String(40), nullable=False, default="EM_LANCAMENTO")
     versao = Column(Integer, nullable=False, default=1)
     valor_total = Column(Numeric(15, 4), nullable=False, default=0.0)
     usar_produtos_gerais = Column(Boolean, nullable=False, default=True)
@@ -80,6 +81,13 @@ class SalesBudget(Base):
     created_at = Column(DateTime(timezone=True), default=func.now())
     updated_at = Column(DateTime(timezone=True), default=func.now(), onupdate=func.now())
 
+    # ── Inside ERP Sync Tracking ──
+    inside_orcamento_id = Column(Integer, nullable=True, index=True)
+    inside_cliente_id = Column(Integer, nullable=True)
+    inside_prospect_id = Column(Integer, nullable=True)
+    inside_synced_at = Column(DateTime(timezone=True), nullable=True)
+    inside_last_error = Column(Text, nullable=True)
+
     # Relationships
     company = relationship("Company")
     customer = relationship("Customer")
@@ -93,6 +101,7 @@ class SalesBudget(Base):
     commercial_policy = relationship("CommercialPolicy")
     sales_team = relationship("SalesTeam")
     linked_purchase_budgets = relationship("SalesBudgetPurchaseBudget", back_populates="sales_budget", cascade="all, delete-orphan")
+    onboarding_links = relationship("CustomerOnboardingLink", back_populates="budget", cascade="all, delete-orphan", order_by="CustomerOnboardingLink.created_at.desc()")
 
 
 class SalesBudgetPurchaseBudget(Base):
@@ -340,5 +349,49 @@ class SalesBudgetApproval(Base):
 
     budget = relationship("SalesBudget", back_populates="approvals")
     usuario_aprovador = relationship("User")
+
+
+class CustomerOnboardingLink(Base):
+    __tablename__ = "customer_onboarding_links"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    token = Column(String(80), nullable=False, unique=True, index=True)
+    tenant_id = Column(String, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)
+    company_id = Column(UUID(as_uuid=True), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    sales_budget_id = Column(UUID(as_uuid=True), ForeignKey("sales_budgets.id", ondelete="CASCADE"), nullable=False, index=True)
+    customer_id = Column(String, ForeignKey("customers.id", ondelete="SET NULL"), nullable=True, index=True)
+
+    recipient_whatsapp = Column(String(50), nullable=True)
+    recipient_email = Column(String(255), nullable=True)
+    whatsapp_sent_at = Column(DateTime(timezone=True), nullable=True)
+    email_sent_at = Column(DateTime(timezone=True), nullable=True)
+    whatsapp_log_id = Column(String, nullable=True)
+    email_log_id = Column(String, nullable=True)
+
+    first_opened_at = Column(DateTime(timezone=True), nullable=True)
+    last_opened_at = Column(DateTime(timezone=True), nullable=True)
+    open_count = Column(Integer, nullable=False, default=0)
+
+    status = Column(String(40), nullable=False, default="AGUARDANDO_CLIENTE")  # AGUARDANDO_CLIENTE, PREENCHIDO_AGUARDANDO_APROVACAO, APROVADO, REJEITADO
+    prefill_data = Column(JSONB, nullable=True)
+    submitted_data = Column(JSONB, nullable=True)
+    attachments = Column(JSONB, nullable=True, default=list)
+    submitted_at = Column(DateTime(timezone=True), nullable=True)
+    approved_at = Column(DateTime(timezone=True), nullable=True)
+    approved_by_user_id = Column(String, nullable=True)
+    rejected_at = Column(DateTime(timezone=True), nullable=True)
+    rejected_by_user_id = Column(String, nullable=True)
+    rejection_reason = Column(Text, nullable=True)
+    review_notes = Column(Text, nullable=True)
+    client_ip = Column(String(80), nullable=True)
+    user_agent = Column(String(500), nullable=True)
+    expires_at = Column(DateTime(timezone=True), nullable=True)
+
+    created_at = Column(DateTime(timezone=True), default=func.now(), nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=func.now(), onupdate=func.now())
+
+    budget = relationship("SalesBudget", back_populates="onboarding_links")
+    customer = relationship("Customer")
+    company = relationship("Company")
 
 

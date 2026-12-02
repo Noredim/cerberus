@@ -11,16 +11,18 @@ import {
     Edit2,
     Trash2,
     Activity,
-    Briefcase,
     ArrowRight,
     Key,
     ChevronLeft,
     ChevronRight,
-    Boxes
+    Boxes,
+    RefreshCw,
+    Clock
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useNavigate } from 'react-router-dom';
 import { productApi } from './api/productApi';
+import { insideIntegrationApi } from '../../services/insideIntegrationApi';
 import { useAuth } from '../../contexts/AuthContext';
 import type { Product } from './types';
 import { Tooltip } from '../../components/ui/Tooltip';
@@ -40,11 +42,61 @@ const ProductList: React.FC = () => {
     const [loading, setLoading] = useState(true);
     const [search, setSearch] = useState('');
     const [typeFilter, setTypeFilter] = useState<string>('');
+    const [originFilter, setOriginFilter] = useState<'ALL' | 'ERP_ONLY' | 'MANUAL_ONLY'>('ERP_ONLY');
     const [openDropdown, setOpenDropdown] = useState<string | null>(null);
     const [showCorrelationModal, setShowCorrelationModal] = useState(false);
+    const [syncingErp, setSyncingErp] = useState(false);
+    const [lastSyncAt, setLastSyncAt] = useState<string | null>(null);
+    const [erpSummary, setErpSummary] = useState<{ total_itens: number; com_saldo_positivo: number; saldo_total: number } | null>(null);
 
     const ITEMS_PER_PAGE = 20;
     const [currentPage, setCurrentPage] = useState(1);
+
+    const fetchErpSummary = useCallback(async () => {
+        if (!activeCompanyId) return;
+        try {
+            const summary = await insideIntegrationApi.getMultiStockSummary(activeCompanyId);
+            setLastSyncAt(summary.last_sync_at || null);
+            const stelmatStock = summary.stocks?.empresa_1_novos || Object.values(summary.stocks || {}).find(s => String(s.empresa_erp) === '1');
+            if (stelmatStock) {
+                setErpSummary({
+                    total_itens: stelmatStock.total_itens,
+                    com_saldo_positivo: stelmatStock.com_saldo_positivo,
+                    saldo_total: stelmatStock.saldo_total,
+                });
+            }
+        } catch (err) {
+            console.error('Error fetching ERP stock summary:', err);
+        }
+    }, [activeCompanyId]);
+
+    const handleSyncErpNow = async () => {
+        if (!activeCompanyId || syncingErp) return;
+        setSyncingErp(true);
+        try {
+            const res = await insideIntegrationApi.syncMultiStock(activeCompanyId);
+            await Promise.all([fetchProducts(), fetchErpSummary()]);
+            const st = res.stelmat_novos;
+            alert(
+                `Sincronização com Inside ERP (Empresa 01 — Catálogo + Estoque Novos) concluída!\n\n` +
+                `• Total Ativo na Empresa 01 (Inside ERP): ${st?.total_erp ?? 0}\n` +
+                `• Produtos Vinculados/Atualizados: ${st?.vinculados ?? 0}\n` +
+                `• Novos Produtos Importados: ${st?.criados ?? 0}\n` +
+                `• Itens c/ Saldo em Estoque Novos: ${st?.com_saldo_positivo ?? 0}\n` +
+                `• Tempo: ${res.execution_time_seconds}s`
+            );
+        } catch (err: any) {
+            console.error('Error syncing ERP stock:', err);
+            const msg = err.response?.data?.detail || err.message || 'Falha ao sincronizar com o Inside ERP.';
+            alert(`Erro na sincronização com Inside ERP:\n${msg}`);
+        } finally {
+            setSyncingErp(false);
+        }
+    };
+
+    useEffect(() => {
+        fetchErpSummary();
+    }, [fetchErpSummary]);
     
     // Refs para sincronizar scroll horizontal se necessário, ou usar max-height
 
@@ -53,7 +105,9 @@ const ProductList: React.FC = () => {
         try {
             const data = await productApi.list({
                 q: search,
-                tipo: typeFilter || undefined
+                tipo: typeFilter || undefined,
+                only_erp_correlated: originFilter === 'ERP_ONLY' ? true : originFilter === 'MANUAL_ONLY' ? false : undefined,
+                limit: 5000,
             });
             setProducts(data);
         } catch (error) {
@@ -62,7 +116,7 @@ const ProductList: React.FC = () => {
         } finally {
             setLoading(false);
         }
-    }, [search, typeFilter]);
+    }, [search, typeFilter, originFilter]);
 
     useEffect(() => {
         const timer = setTimeout(() => {
@@ -86,15 +140,48 @@ const ProductList: React.FC = () => {
 
     return (
         <div className="space-y-6 w-full">
-            <header className="flex items-center justify-between">
+            <header className="flex flex-col md:flex-row md:items-center justify-between gap-4">
                 <div>
                     <h1 className="text-3xl font-display font-bold text-text-primary tracking-tight">
                         Gestão de <span className="text-brand-primary">Produtos</span>
                     </h1>
-                    <p className="text-text-muted mt-1">Cadastre e gerencie equipamentos, serviços e suas regras fiscais.</p>
+                    <p className="text-text-muted mt-1">Cadastre e gerencie equipamentos, serviços e posição de estoque Inside ERP (Stelmat - Novos).</p>
+                    <div className="flex flex-wrap items-center gap-3 mt-2 text-xs text-text-muted">
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-bg-deep border border-border-subtle font-medium">
+                            <Clock className="w-3.5 h-3.5 text-cyan-500" />
+                            Última atualização ERP:{' '}
+                            <strong className="text-text-primary">
+                                {lastSyncAt
+                                    ? new Date(lastSyncAt).toLocaleString('pt-BR', {
+                                          day: '2-digit',
+                                          month: '2-digit',
+                                          year: 'numeric',
+                                          hour: '2-digit',
+                                          minute: '2-digit',
+                                      })
+                                    : 'Ainda não sincronizado'}
+                            </strong>
+                            <span className="text-[10px] text-text-muted opacity-80">(Auto: 00:00 e 12:00)</span>
+                        </span>
+                        {erpSummary && (
+                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-500/10 border border-emerald-500/20 text-emerald-700 dark:text-emerald-300 font-semibold">
+                                Estoque Stelmat (Novos): {erpSummary.com_saldo_positivo} itens c/ saldo ({erpSummary.total_itens} vinculados)
+                            </span>
+                        )}
+                    </div>
                 </div>
 
-                <div className="flex gap-3">
+                <div className="flex flex-wrap gap-3">
+                    <button
+                        type="button"
+                        onClick={handleSyncErpNow}
+                        disabled={syncingErp || !activeCompanyId}
+                        className="flex items-center gap-2 bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 px-4 py-2 rounded-md font-semibold transition-colors min-h-[40px] cursor-pointer shadow-xs text-sm"
+                        title="Sincronizar imediatamente estoque Novos, último custo e data da última compra da Stelmat no Inside ERP"
+                    >
+                        <RefreshCw className={`w-4 h-4 ${syncingErp ? 'animate-spin' : ''}`} />
+                        {syncingErp ? 'Sincronizando ERP...' : 'Sincronizar Estoque ERP (Stelmat)'}
+                    </button>
                     <button
                         type="button"
                         onClick={() => setShowCorrelationModal(true)}
@@ -125,7 +212,42 @@ const ProductList: React.FC = () => {
                             className="w-full bg-bg-deep border border-border-subtle rounded-md py-1.5 pl-9 pr-4 text-sm text-text-primary placeholder:text-text-muted focus:border-brand-primary outline-none transition-colors"
                         />
                     </div>
-                    <div className="flex gap-3">
+                    <div className="flex flex-wrap items-center gap-3">
+                        <div className="inline-flex rounded-md border border-border-subtle bg-bg-deep p-0.5 text-xs font-semibold">
+                            <button
+                                type="button"
+                                onClick={() => setOriginFilter('ERP_ONLY')}
+                                className={`px-3 py-1.5 rounded transition-colors cursor-pointer ${
+                                    originFilter === 'ERP_ONLY'
+                                        ? 'bg-emerald-600 text-white shadow-xs'
+                                        : 'text-text-muted hover:text-text-primary'
+                                }`}
+                            >
+                                Produtos ERP (Stelmat)
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setOriginFilter('MANUAL_ONLY')}
+                                className={`px-3 py-1.5 rounded transition-colors cursor-pointer ${
+                                    originFilter === 'MANUAL_ONLY'
+                                        ? 'bg-brand-primary text-white shadow-xs'
+                                        : 'text-text-muted hover:text-text-primary'
+                                }`}
+                            >
+                                Cadastro Manual (Cerberus)
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setOriginFilter('ALL')}
+                                className={`px-3 py-1.5 rounded transition-colors cursor-pointer ${
+                                    originFilter === 'ALL'
+                                        ? 'bg-slate-700 text-white shadow-xs'
+                                        : 'text-text-muted hover:text-text-primary'
+                                }`}
+                            >
+                                Todos
+                            </button>
+                        </div>
                         <select
                             value={typeFilter}
                             onChange={(e) => setTypeFilter(e.target.value)}
@@ -149,8 +271,9 @@ const ProductList: React.FC = () => {
                         <thead className="bg-[#f8f9fa] dark:bg-bg-deep text-[11px] font-bold text-text-muted uppercase tracking-wider border-b border-border-subtle sticky top-0 z-10">
                             <tr>
                                 <th className="px-6 py-4 max-w-[320px] md:max-w-[400px]">Produto</th>
-                                <th className="px-6 py-4">SKU / Código</th>
-                                <th className="px-6 py-4">Finalidade</th>
+                                <th className="px-6 py-4">SKU / Cód. ERP</th>
+                                <th className="px-6 py-4">Saldo ERP (Novos)</th>
+                                <th className="px-6 py-4">Último Custo / Compra</th>
                                 <th className="px-6 py-4">VLR Revenda</th>
                                 <th className="px-6 py-4">VLR Uso/Consumo</th>
                                 <th className="px-6 py-4">Fiscal (NCM/CMT)</th>
@@ -203,18 +326,54 @@ const ProductList: React.FC = () => {
                                             </div>
                                         </td>
                                         <td className="px-6 py-4 whitespace-nowrap">
-                                            <span className="text-sm font-mono text-text-muted bg-bg-deep px-2 py-0.5 rounded border border-border-subtle">
-                                                {product.codigo}
-                                            </span>
+                                            <div className="flex flex-col gap-1">
+                                                <span className="text-sm font-mono text-text-muted bg-bg-deep px-2 py-0.5 rounded border border-border-subtle w-fit">
+                                                    {product.codigo}
+                                                </span>
+                                                {(product.codigo_service || product.inside_stocks?.find(s => String(s.empresa_erp) === '1')?.cod_produto_erp) && (
+                                                    <span className="text-[10px] font-mono font-bold text-cyan-600 dark:text-cyan-400">
+                                                        ERP #{product.codigo_service || product.inside_stocks?.find(s => String(s.empresa_erp) === '1')?.cod_produto_erp}
+                                                    </span>
+                                                )}
+                                            </div>
                                         </td>
                                         <td className="px-6 py-4 whitespace-nowrap">
-                                            <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase ${product.finalidade === 'REVENDA'
-                                                ? 'bg-blue-500/10 text-blue-500 border border-blue-500/20'
-                                                : 'bg-amber-500/10 text-amber-500 border border-amber-500/20'
-                                                }`}>
-                                                <Briefcase className="w-3 h-3" />
-                                                {product.finalidade}
-                                            </span>
+                                            {(() => {
+                                                const st1 = product.inside_stocks?.find(s => String(s.empresa_erp) === '1');
+                                                const saldo = st1 ? Number(st1.saldo || 0) : Number(product.inside_cached_saldo || 0);
+                                                const hasErp = Boolean(st1 || product.codigo_service || product.inside_last_sync_at);
+                                                if (!hasErp) {
+                                                    return <span className="text-xs text-text-muted">Não vinculado</span>;
+                                                }
+                                                return (
+                                                    <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold ${
+                                                        saldo > 0
+                                                            ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20'
+                                                            : 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20'
+                                                    }`}>
+                                                        {saldo} {product.unidade || 'UN'}
+                                                    </span>
+                                                );
+                                            })()}
+                                        </td>
+                                        <td className="px-6 py-4 whitespace-nowrap">
+                                            {(() => {
+                                                const st1 = product.inside_stocks?.find(s => String(s.empresa_erp) === '1');
+                                                const ultCusto = Number(st1?.custo || product.inside_cached_custo || product.ultimo_preco_compra || 0);
+                                                const dtUlt = st1?.data_ultima_entrada || product.data_ultima_entrada || product.data_ultimo_preco;
+                                                return (
+                                                    <div className="flex flex-col">
+                                                        <span className="font-semibold text-text-primary text-sm">
+                                                            {ultCusto > 0 ? formatCurrency(ultCusto) : '-'}
+                                                        </span>
+                                                        {dtUlt && (
+                                                            <span className="text-[10px] text-text-muted font-mono">
+                                                                Últ. Compra: {new Date(dtUlt).toLocaleDateString('pt-BR')}
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                );
+                                            })()}
                                         </td>
                                         <td className="px-6 py-4 whitespace-nowrap">
                                             <div className="flex flex-col">

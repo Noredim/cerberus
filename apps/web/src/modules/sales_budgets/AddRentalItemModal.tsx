@@ -12,9 +12,10 @@ interface AddRentalItemModalProps {
   onConfirm: (item: any) => void;
   defaultInstalacaoPct: number;
   salesBudgetId?: string;
+  salesTeamId?: string;
 }
 
-export function AddRentalItemModal({ open, onOpenChange, onConfirm, defaultInstalacaoPct, salesBudgetId }: AddRentalItemModalProps) {
+export function AddRentalItemModal({ open, onOpenChange, onConfirm, defaultInstalacaoPct, salesBudgetId, salesTeamId }: AddRentalItemModalProps) {
   const [searchTerm, setSearchTerm] = useState('');
   const [products, setProducts] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
@@ -54,7 +55,8 @@ export function AddRentalItemModal({ open, onOpenChange, onConfirm, defaultInsta
               limit: 10,
               q: searchTerm,
               check_active: true,
-              ...(salesBudgetId ? { sales_budget_id: salesBudgetId } : {})
+              ...(salesBudgetId ? { sales_budget_id: salesBudgetId } : {}),
+              ...(salesTeamId ? { sales_team_id: salesTeamId } : {})
             }
           });
           setProducts(res.data.items || res.data || []);
@@ -80,7 +82,8 @@ export function AddRentalItemModal({ open, onOpenChange, onConfirm, defaultInsta
       }
       setLoadingCost(true);
       try {
-        const url = `/sales-budgets/product-cost-composition/${selectedProduct.id}?tipo=USO_CONSUMO` + (salesBudgetId ? `&sales_budget_id=${salesBudgetId}` : '');
+        const qtyParam = Number(quantidade || 1) > 0 ? Number(quantidade || 1) : 1;
+        const url = `/sales-budgets/product-cost-composition/${selectedProduct.id}?tipo=USO_CONSUMO&quantidade=${qtyParam}` + (salesBudgetId ? `&sales_budget_id=${salesBudgetId}` : '');
         const res = await api.get(url);
         setCostComp(res.data);
       } catch (error) {
@@ -90,7 +93,7 @@ export function AddRentalItemModal({ open, onOpenChange, onConfirm, defaultInsta
       }
     }
     loadCost();
-  }, [selectedProduct, salesBudgetId]);
+  }, [selectedProduct, salesBudgetId, quantidade]);
 
   const handleProductSelect = (p: any) => {
     setSelectedProduct(p);
@@ -282,6 +285,7 @@ export function AddRentalItemModal({ open, onOpenChange, onConfirm, defaultInsta
         isOpen={showProductSearch}
         title="Buscar Equipamento"
         salesBudgetId={salesBudgetId}
+        salesTeamId={salesTeamId}
         onClose={() => setShowProductSearch(false)}
         onSelect={handleProductSelect}
       />

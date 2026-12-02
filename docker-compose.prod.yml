@@ -1,21 +1,19 @@
-version: '3.8'
-
 services:
   db:
     image: postgres:15-alpine
     container_name: cerberus_db_prod
     restart: always
     environment:
-      POSTGRES_USER: cerberus
-      POSTGRES_PASSWORD: W@rs26
-      POSTGRES_DB: cerberus
+      POSTGRES_USER: ${POSTGRES_USER:-cerberus}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-W@rs26}
+      POSTGRES_DB: ${POSTGRES_DB:-cerberus}
       TZ: America/Manaus
     volumes:
       - /opt/cerberus/data/postgres:/var/lib/postgresql/data
     networks:
       - cerberus_prod_network
     healthcheck:
-      test: [ "CMD-SHELL", "pg_isready -U cerberus -d cerberus" ]
+      test: [ "CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-cerberus} -d ${POSTGRES_DB:-cerberus}" ]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -28,18 +26,39 @@ services:
     restart: always
     command: uvicorn src.main:app --host 0.0.0.0 --port 8000
     environment:
-      - DATABASE_URL=postgresql://cerberus:W@rs26@db:5432/cerberus
-      - ALLOWED_ORIGINS=https://cerberus.warslab.com.br
-      - JWT_SECRET=e2c8ef16a06b9bb429d475a841f6c8b3782ba2bcf799adc7106927e69ce234cd
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-cerberus}:${POSTGRES_PASSWORD:-W@rs26}@db:5432/${POSTGRES_DB:-cerberus}
+      - PUBLIC_FRONTEND_URL=${PUBLIC_FRONTEND_URL:-https://cerberus.warslab.com.br}
+      - FRONTEND_URL=${FRONTEND_URL:-https://cerberus.warslab.com.br}
+      - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:-https://cerberus.warslab.com.br}
+      - SECRET_KEY=${SECRET_KEY:-e2c8ef16a06b9bb429d475a841f6c8b3782ba2bcf799adc7106927e69ce234cd}
+      - JWT_SECRET=${JWT_SECRET:-e2c8ef16a06b9bb429d475a841f6c8b3782ba2bcf799adc7106927e69ce234cd}
+      - EMAIL_ENCRYPTION_KEY=${EMAIL_ENCRYPTION_KEY:-}
+      - WHATSAPP_BRIDGE_URL=http://whatsapp:3001
       - TZ=America/Manaus
       - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID:-}
       - GOOGLE_CLIENT_SECRET=${GOOGLE_CLIENT_SECRET:-}
       - GOOGLE_REDIRECT_URI=${GOOGLE_REDIRECT_URI:-https://cerberus.warslab.com.br/integrations/google/callback}
     volumes:
       - /opt/cerberus/data/uploads:/app/uploads
+      - /opt/cerberus/data/private_uploads:/app/private_uploads
     depends_on:
       db:
         condition: service_healthy
+    networks:
+      - cerberus_prod_network
+
+  whatsapp:
+    build:
+      context: ./apps/whatsapp-bridge
+      dockerfile: Dockerfile
+    container_name: cerberus_whatsapp_prod
+    restart: always
+    environment:
+      - PORT=3001
+      - API_WEBHOOK_URL=http://api:8000/messaging/whatsapp/webhook/receipt
+      - TZ=America/Manaus
+    volumes:
+      - /opt/cerberus/data/whatsapp_auth:/app/auth_data
     networks:
       - cerberus_prod_network
 

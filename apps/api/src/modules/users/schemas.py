@@ -9,6 +9,7 @@ class UserResponse(BaseModel):
     tenant_id: str
     is_active: bool
     is_lead_admin: bool = False
+    is_analista_cadastro: bool = False
     roles: List[str]
     profile_picture: Optional[str] = None
     companies: List[str] = []
@@ -22,6 +23,7 @@ class UserCreate(BaseModel):
     password: str
     role: str
     is_lead_admin: Optional[bool] = False
+    is_analista_cadastro: Optional[bool] = False
     companies: Optional[List[str]] = []
 
 class UserUpdate(BaseModel):
@@ -30,6 +32,7 @@ class UserUpdate(BaseModel):
     roles: Optional[List[str]] = None
     is_active: Optional[bool] = None
     is_lead_admin: Optional[bool] = None
+    is_analista_cadastro: Optional[bool] = None
     companies: Optional[List[str]] = None
 
 class UserCompanyResponse(BaseModel):

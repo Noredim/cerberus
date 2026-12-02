@@ -17,11 +17,31 @@ class OpportunityKitService:
     def __init__(self, db: Session):
         self.db = db
 
-    def get_product_info(self, product_id: str, tenant_id: str, considerar_st_ou_difal: str = "DIFAL", company_id: Optional[str] = None, sales_budget_id: Optional[str] = None, licitacao_id: Optional[str] = None) -> dict:
+    def get_product_info(
+        self,
+        product_id: str,
+        tenant_id: str,
+        considerar_st_ou_difal: str = "DIFAL",
+        company_id: Optional[str] = None,
+        sales_budget_id: Optional[str] = None,
+        licitacao_id: Optional[str] = None,
+        required_qty: Optional[float] = None,
+        sales_team_id: Optional[str] = None,
+    ) -> dict:
         from src.modules.sales_budgets.service import calculate_product_cost_composition
 
         tipo_calc = "REVENDA" if considerar_st_ou_difal == "ST" else "USO_CONSUMO"
-        comp = calculate_product_cost_composition(self.db, product_id, tenant_id, tipo_calc, sales_company_id=company_id, sales_budget_id=sales_budget_id, licitacao_id=licitacao_id)
+        comp = calculate_product_cost_composition(
+            self.db,
+            product_id,
+            tenant_id,
+            tipo_calc,
+            sales_company_id=company_id,
+            sales_budget_id=sales_budget_id,
+            licitacao_id=licitacao_id,
+            required_qty=required_qty,
+            sales_team_id=sales_team_id,
+        )
         if not comp:
             product = self.db.query(Product).filter(
                 Product.id == product_id,
@@ -49,10 +69,10 @@ class OpportunityKitService:
                     "uf_destino": "",
                     "custo_unit_final": Decimal("0.0"),
                 }
-            # Prioridade de custo ERP multi-empresa com regra em cascata
+            # Prioridade de custo ERP somente quando houver saldo no ERP suficiente para a quantidade necessária
             from src.modules.products.service import resolve_product_stock_and_cost
-            sales_team_id_to_use = None
-            if sales_budget_id:
+            sales_team_id_to_use = sales_team_id
+            if not sales_team_id_to_use and sales_budget_id:
                 from src.modules.sales_budgets.models import SalesBudget
                 b = self.db.query(SalesBudget.sales_team_id).filter(SalesBudget.id == sales_budget_id).first()
                 if b and b[0]:
@@ -60,13 +80,19 @@ class OpportunityKitService:
 
             pos = resolve_product_stock_and_cost(product, sales_team_id=sales_team_id_to_use, db=self.db)
             inside_cost = pos["cost"] if (pos["is_erp"] and pos["cost"] > 0) else None
+            inside_saldo = float(pos.get("saldo") or 0.0)
+            req_q = float(required_qty) if (required_qty is not None and float(required_qty) > 0) else 1.0
 
-            if inside_cost and float(inside_cost) > 0:
+            if inside_cost and float(inside_cost) > 0 and inside_saldo > 0 and inside_saldo >= req_q:
                 custo_base = inside_cost
                 is_erp_item = True
             else:
                 custo_base = getattr(product, "vlr_referencia_revenda", 0) if considerar_st_ou_difal == "ST" else getattr(product, "vlr_referencia_uso_consumo", 0)
-                is_erp_item = False
+                if not custo_base and inside_cost and float(inside_cost) > 0:
+                    custo_base = inside_cost
+                    is_erp_item = True
+                else:
+                    is_erp_item = False
 
             tipo = product.tipo or "MERCADORIA"
             difal_val = Decimal("0.0") if (tipo in ["SERVICO", "LICENCA"] or considerar_st_ou_difal != "DIFAL" or is_erp_item) else Decimal(getattr(product, "vlr_referencia_difal", 0) or 0)
@@ -137,7 +163,9 @@ class OpportunityKitService:
         override_factor: Optional[Decimal] = None,
         sales_budget_id: Optional[str] = None,
         sales_proposal_id: Optional[str] = None,
-        override_policy_id: Optional[str] = None
+        override_policy_id: Optional[str] = None,
+        sales_team_id: Optional[str] = None,
+        quantity_multiplier: int = 1,
     ) -> dict:
         comissao_venda_origens = []
         from src.modules.sales_budgets.models import SalesBudget
@@ -469,6 +497,7 @@ class OpportunityKitService:
         total_difal_kit = Decimal("0.0")
         total_st_kit = Decimal("0.0")
         total_ipi_kit = Decimal("0.0")
+        total_frete_kit = Decimal("0.0")
         total_base_cost_kit = Decimal("0.0")
         
         fator_margem = override_factor if override_factor is not None else Decimal(str(kit.fator_margem_locacao or 1))
@@ -487,6 +516,15 @@ class OpportunityKitService:
         item_summaries = []
         total_imposto_itens_venda = Decimal("0.0")
         credito_icms_compra_total = Decimal("0.0")
+
+        # Consolida a quantidade de cada produto demandada neste Kit (quantidade_no_kit * quantidade_kits * quantity_multiplier)
+        kit_product_demand: dict = {}
+        eff_mult = max(1, int(quantity_multiplier or 1))
+        kit_mult = float(getattr(kit, "quantidade_kits", 1) or 1) * float(eff_mult)
+        for ki in (getattr(kit, "items", []) or []):
+            if getattr(ki, "tipo_item", "PRODUTO") != "SERVICO_PROPRIO" and getattr(ki, "product_id", None):
+                pid_str = str(ki.product_id)
+                kit_product_demand[pid_str] = kit_product_demand.get(pid_str, 0.0) + (float(ki.quantidade_no_kit or 1.0) * kit_mult)
         
         for item in kit.items:
             tipo_item_entity = getattr(item, "tipo_item", "PRODUTO")
@@ -545,13 +583,16 @@ class OpportunityKitService:
             else:
                 if item.product_id:
                     tax_mode = "ST" if (kit.tipo_contrato == "VENDA_EQUIPAMENTOS" or getattr(kit, "considerar_st_ou_difal", "DIFAL") == "ST") else "DIFAL"
+                    req_qty_for_prod = kit_product_demand.get(str(item.product_id), float(item.quantidade_no_kit or 1.0))
                     info = self.get_product_info(
                         str(item.product_id), 
                         tenant_id, 
                         tax_mode, 
                         company_id, 
                         sales_budget_id=str(sales_budget.id) if sales_budget else None,
-                        licitacao_id=str(kit.licitacao_id) if kit.licitacao_id else None
+                        licitacao_id=str(kit.licitacao_id) if kit.licitacao_id else None,
+                        required_qty=req_qty_for_prod,
+                        sales_team_id=sales_team_id,
                     )
                 else:
                     info = {
@@ -585,11 +626,13 @@ class OpportunityKitService:
             difal_total_item = difal_unitario * Decimal(str(item.quantidade_no_kit or 1))
             icms_st_total = icms_st * Decimal(str(item.quantidade_no_kit or 1))
             ipi_total = Decimal(str(info.get("ipi", 0.0))) * Decimal(str(item.quantidade_no_kit or 1))
+            frete_total_item = Decimal(str(info.get("frete_cif", 0.0))) * Decimal(str(item.quantidade_no_kit or 1))
             
             custo_aquisicao_kit += custo_total_item_no_kit
             total_difal_kit += difal_total_item
             total_st_kit += icms_st_total
             total_ipi_kit += ipi_total
+            total_frete_kit += frete_total_item
             credito_icms_compra_total += icms_abatido_unit * Decimal(str(item.quantidade_no_kit or 1))
             
             base_unitario = Decimal(str(info.get("base_unitario", custo_base_unitario_item))) if isinstance(info, dict) else custo_base_unitario_item
@@ -1300,10 +1343,12 @@ class OpportunityKitService:
                 "total_difal_kit": round(total_difal_kit, 2),  # type: ignore
                 "total_st_kit": round(total_st_kit, 2),  # type: ignore
                 "total_ipi_kit": round(total_ipi_kit, 2),  # type: ignore
+                "total_frete_kit": round(total_frete_kit, 2),  # type: ignore
                 "total_base_cost_total": round(total_base_cost_kit * Decimal(str(kit.quantidade_kits or 1)), 2),  # type: ignore
                 "total_ipi_total": round(total_ipi_kit * Decimal(str(kit.quantidade_kits or 1)), 2),  # type: ignore
                 "total_st_total": round(total_st_kit * Decimal(str(kit.quantidade_kits or 1)), 2),  # type: ignore
                 "total_difal_total": round(total_difal_kit * Decimal(str(kit.quantidade_kits or 1)), 2),  # type: ignore
+                "total_frete_total": round(total_frete_kit * Decimal(str(kit.quantidade_kits or 1)), 2),  # type: ignore
                 "custo_total_mensal_kit": round(custo_total_mensal_kit, 2),  # type: ignore
                 "tx_locacao": round(tx_locacao, 6),  # type: ignore
                 "vlr_instal_calc": round(vlr_instal_calc, 2),  # type: ignore
@@ -1879,6 +1924,8 @@ class OpportunityKitService:
             comissionamento_detalhado=source_kit.comissionamento_detalhado,
             nome_kit=new_name or source_kit.nome_kit,
             descricao_kit=source_kit.descricao_kit,
+            codigo_service=getattr(source_kit, "codigo_service", None),
+            ativo=getattr(source_kit, "ativo", True),
             quantidade_kits=source_kit.quantidade_kits,
             tipo_contrato=source_kit.tipo_contrato,
             tipo_precificacao=getattr(source_kit, "tipo_precificacao", "DINAMICO_CUSTO") or "DINAMICO_CUSTO",

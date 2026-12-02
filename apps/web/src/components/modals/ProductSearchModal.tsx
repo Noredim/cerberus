@@ -38,21 +38,6 @@ export function ProductSearchModal({
   const [isQuickCreateOpen, setIsQuickCreateOpen] = useState(false);
   const [selectedProducts, setSelectedProducts] = useState<Product[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
-  const [markup, setMarkup] = useState<number>(1.0);
-
-  useEffect(() => {
-    if (salesBudgetId && isOpen) {
-      api.get(`/sales-budgets/${salesBudgetId}`)
-        .then(res => {
-          setMarkup(Number(res.data.venda_markup_produtos) || 1.0);
-        })
-        .catch(err => {
-          console.error("Erro ao buscar markup do orçamento", err);
-        });
-    } else {
-      setMarkup(1.0);
-    }
-  }, [salesBudgetId, isOpen]);
 
   useEffect(() => {
     if (isOpen) {
@@ -78,7 +63,7 @@ export function ProductSearchModal({
             sales_team_id?: string;
             empresa_erp?: string;
             only_erp_correlated?: boolean;
-          } = { limit: 50 };
+          } = { limit: 200 };
 
           const cleanQuery = searchTerm.trimStart();
           if (cleanQuery.length >= 1) {
@@ -137,13 +122,7 @@ export function ProductSearchModal({
             <input
               ref={inputRef}
               type="text"
-              placeholder={
-                targetEmpresaErp === '1'
-                  ? 'Digite o nome, código Inside ERP, SKU ou NCM (Empresa 01 — Stelmat)...'
-                  : targetEmpresaErp === '2'
-                  ? 'Digite o nome, código Inside ERP, SKU ou NCM (Empresa 02 — Stelseg)...'
-                  : 'Digite o nome, código interno ou NCM do produto...'
-              }
+              placeholder="Digite o nome, código Inside ERP, SKU, marca ou NCM do produto..."
               className="w-full pl-10 pr-10 py-3 bg-bg-subtle border border-border-subtle rounded-lg focus:border-brand-primary focus:ring-1 focus:ring-brand-primary/20 outline-none transition-all text-text-primary"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
@@ -184,44 +163,28 @@ export function ProductSearchModal({
             {results.map((product) => {
               const isSelected = multiSelect && selectedProducts.some(p => p.id === product.id);
 
-              const s2 = product.inside_stocks?.find(s => s.empresa_erp === '2');
-              const s1 = product.inside_stocks?.find(s => s.empresa_erp === '1');
-              const targetStock = targetEmpresaErp
-                ? (targetEmpresaErp === '2' ? s2 : s1)
-                : (s2 && Number(s2.saldo) > 0 ? s2 : s1 || product.inside_stocks?.[0]);
+              const s1 =
+                product.inside_stocks?.find(
+                  s => String(s.empresa_erp) === '1' && ['NOVOS', 'NOVO'].includes(String(s.tipo_estoque || 'NOVOS').toUpperCase())
+                ) || product.inside_stocks?.find(s => String(s.empresa_erp) === '1');
 
-              const insideCode = targetStock?.cod_produto_erp || product.codigo_service;
+              const insideCode = s1?.cod_produto_erp || product.codigo_service;
+              const saldoStelmat = s1?.saldo != null ? Number(s1.saldo) : Number(product.inside_cached_saldo ?? 0);
+              const dataUltimaEntrada = s1?.data_ultima_entrada || product.data_ultima_entrada;
 
-              // Resolução de custo estrita por empresa quando targetEmpresaErp for informada
               let cost = 0;
-              if (targetEmpresaErp) {
-                if (targetStock?.custo != null && Number(targetStock.custo) > 0) {
-                  cost = Number(targetStock.custo);
-                } else if (targetEmpresaErp === '1' && product.inside_cached_custo && Number(product.inside_cached_custo) > 0) {
-                  cost = Number(product.inside_cached_custo);
-                } else if (targetStock?.custo != null) {
-                  cost = Number(targetStock.custo);
-                } else {
-                  cost = Number(product.vlr_referencia_revenda || product.vlr_referencia_uso_consumo || 0);
-                }
+              if (s1?.custo != null && Number(s1.custo) > 0) {
+                cost = Number(s1.custo);
+              } else if (product.inside_cached_custo && Number(product.inside_cached_custo) > 0) {
+                cost = Number(product.inside_cached_custo);
               } else {
-                const s2Saldo = Number(s2?.saldo || 0);
-                let chosenStock = product.inside_stocks?.find(s => Number(s.custo) > 0);
-                if (s2 && s2Saldo > 0 && Number(s2.custo) > 0) {
-                  chosenStock = s2;
-                } else if (s1 && Number(s1.custo) > 0) {
-                  chosenStock = s1;
-                } else if (s2 && Number(s2.custo) > 0) {
-                  chosenStock = s2;
-                }
-                const erpStockCost = chosenStock?.custo;
-                cost = (erpStockCost && Number(erpStockCost) > 0)
-                  ? Number(erpStockCost)
-                  : (product.inside_cached_custo && Number(product.inside_cached_custo) > 0)
-                    ? Number(product.inside_cached_custo)
-                    : Number(product.vlr_referencia_revenda || product.vlr_referencia_uso_consumo || 0);
+                cost = Number(
+                  product.vlr_referencia_revenda ||
+                  product.vlr_referencia_uso_consumo ||
+                  product.ultimo_preco_compra ||
+                  0
+                );
               }
-              const sale = cost * markup;
 
               return (
                 <div 
@@ -273,7 +236,7 @@ export function ProductSearchModal({
                           </span>
                         )}
 
-                        {/* Código do produto no Inside com Tooltip interativo */}
+                        {/* Código do produto no Inside com Tooltip interativo (Apenas Stelmat - Novos) */}
                         {insideCode ? (
                           <div className="relative group/tooltip inline-flex items-center border-l pl-3 border-border-subtle">
                             <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-brand-primary/10 text-brand-primary border border-brand-primary/20 cursor-help hover:bg-brand-primary/20 transition-colors">
@@ -287,10 +250,10 @@ export function ProductSearchModal({
                               <div className="flex items-center justify-between pb-1.5 mb-2 border-b border-border-subtle font-bold">
                                 <span className="flex items-center gap-1.5 text-brand-primary">
                                   <Building2 className="w-3.5 h-3.5" />
-                                  {targetEmpresaErp === '2' ? 'Empresa 02 — Stelseg' : targetEmpresaErp === '1' ? 'Empresa 01 — Stelmat' : 'Inside ERP'}
+                                  Stelmat (Novos)
                                 </span>
                                 <span className="text-[10px] px-1.5 py-0.5 rounded bg-bg-deep text-text-muted border border-border-subtle">
-                                  {targetStock?.tipo_estoque || (product.tipo === 'SERVICO' ? 'SERVIÇO' : 'ERP')}
+                                  {s1?.tipo_estoque || (product.tipo === 'SERVICO' ? 'SERVIÇO' : 'NOVOS')}
                                 </span>
                               </div>
                               <div className="space-y-1.5 text-[11px]">
@@ -304,7 +267,7 @@ export function ProductSearchModal({
                                 </div>
                                 <div className="flex items-center justify-between">
                                   <span className="text-text-muted flex items-center gap-1">
-                                    <Coins className="w-3 h-3" /> Valor de Custo:
+                                    <Coins className="w-3 h-3" /> Custo do Material:
                                   </span>
                                   <span className="font-bold text-text-primary tabular-nums">
                                     {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(cost)}
@@ -312,16 +275,16 @@ export function ProductSearchModal({
                                 </div>
                                 <div className="flex items-center justify-between">
                                   <span className="text-text-muted flex items-center gap-1">
-                                    <Boxes className="w-3 h-3" /> Saldo no Estoque:
+                                    <Boxes className="w-3 h-3" /> Saldo Stelmat (Novos):
                                   </span>
-                                  <span className={`font-bold tabular-nums ${(targetStock?.saldo || 0) > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-text-muted'}`}>
-                                    {targetStock?.saldo != null ? `${targetStock.saldo} un` : `${product.inside_cached_saldo ?? 0} un`}
+                                  <span className={`font-bold tabular-nums ${saldoStelmat > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-text-muted'}`}>
+                                    {`${saldoStelmat} un`}
                                   </span>
                                 </div>
-                                {targetStock?.data_ultima_entrada && (
+                                {dataUltimaEntrada && (
                                   <div className="flex items-center justify-between pt-1.5 border-t border-border-subtle text-[10px] text-text-muted">
                                     <span>Últ. Entrada:</span>
-                                    <span>{new Date(targetStock.data_ultima_entrada).toLocaleDateString('pt-BR')}</span>
+                                    <span>{new Date(dataUltimaEntrada).toLocaleDateString('pt-BR')}</span>
                                   </div>
                                 )}
                               </div>
@@ -334,9 +297,9 @@ export function ProductSearchModal({
                             <span className="font-medium">NCM:</span> {product.ncm_codigo}
                           </span>
                         )}
-                        {product.data_ultima_entrada && (
+                        {dataUltimaEntrada && (
                           <span className="flex items-center gap-1 border-l pl-3 border-border-subtle">
-                            <span className="font-medium">Últ. Entrada:</span> {new Date(product.data_ultima_entrada).toLocaleDateString('pt-BR')}
+                            <span className="font-medium">Últ. Entrada:</span> {new Date(dataUltimaEntrada).toLocaleDateString('pt-BR')}
                           </span>
                         )}
                         {product.categoria && (
@@ -345,58 +308,29 @@ export function ProductSearchModal({
                           </span>
                         )}
 
-                        {product.inside_stocks && product.inside_stocks.length > 0 && (() => {
-                          const s2Saldo = Number(s2?.saldo || 0);
-                          const s1Saldo = Number(s1?.saldo || 0);
-                          const isBothZero = s2Saldo <= 0 && s1Saldo <= 0;
-                          const hasS2ZeroAndS1Pos = s2Saldo <= 0 && s1Saldo > 0;
-
-                          return (
-                            <div className="flex flex-wrap items-center gap-1.5 mt-1 border-t pt-1.5 border-border-subtle w-full">
-                              {product.inside_stocks.map(stk => {
-                                const isTargetCompany = targetEmpresaErp && stk.empresa_erp === targetEmpresaErp;
-                                return (
-                                  <span 
-                                    key={stk.id} 
-                                    className={`text-[10px] font-semibold px-2 py-0.5 rounded-md border ${
-                                      stk.empresa_erp === '2' 
-                                        ? 'bg-blue-500/10 text-blue-600 border-blue-500/20' 
-                                        : 'bg-emerald-500/10 text-emerald-600 border-emerald-500/20'
-                                    } ${isTargetCompany ? 'ring-1 ring-brand-primary' : ''}`}
-                                  >
-                                    {stk.empresa_erp === '2' ? 'Stelseg (Sec)' : 'Stelmat (Novos)'}: {stk.saldo} un • {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(Number(stk.custo))}{stk.data_ultima_entrada ? ` • Entr: ${new Date(stk.data_ultima_entrada).toLocaleDateString('pt-BR')}` : ''}
-                                  </span>
-                                );
-                              })}
-                              {hasS2ZeroAndS1Pos && !targetEmpresaErp && (
-                                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20">
-                                  🔄 Saldo Emp 02 zerado: consumindo Stelmat Novos (Emp 01)
-                                </span>
-                              )}
-                              {isBothZero && !targetEmpresaErp && (
-                                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-slate-500/10 text-slate-700 dark:text-slate-300 border border-slate-500/20">
-                                  🏢 Estoque zerado nas duas posições: indicado como Stelmat (Empresa 01 Novos)
-                                </span>
-                              )}
-                            </div>
-                          );
-                        })()}
+                        {(s1 || insideCode) && product.tipo !== 'SERVICO' && (
+                          <div className="flex flex-wrap items-center gap-1.5 mt-1 border-t pt-1.5 border-border-subtle w-full">
+                            <span 
+                              className={`text-[10px] font-semibold px-2 py-0.5 rounded-md border ${
+                                saldoStelmat > 0
+                                  ? 'bg-emerald-500/10 text-emerald-600 border-emerald-500/20'
+                                  : 'bg-slate-500/10 text-slate-600 dark:text-slate-300 border-slate-500/20'
+                              }`}
+                            >
+                              Stelmat (Novos): {saldoStelmat} un • {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(cost)}{dataUltimaEntrada ? ` • Entr: ${new Date(dataUltimaEntrada).toLocaleDateString('pt-BR')}` : ''}
+                            </span>
+                          </div>
+                        )}
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-6 shrink-0 text-sm">
+                    <div className="flex items-center shrink-0 text-sm">
                       <div className="text-right">
                         <div className="text-[10px] text-text-muted uppercase tracking-wider font-bold">
-                          {targetEmpresaErp ? `Custo (Emp. ${targetEmpresaErp})` : 'P. Custo/Revenda'}
+                          Custo do Material
                         </div>
-                        <div className="font-semibold text-text-primary tabular-nums">
+                        <div className="font-bold text-text-primary tabular-nums text-base">
                           {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(cost)}
-                        </div>
-                      </div>
-                      <div className="text-right border-l pl-6 border-border-subtle">
-                        <div className="text-[10px] text-text-muted uppercase tracking-wider font-bold">P. Venda</div>
-                        <div className="font-bold text-brand-primary tabular-nums">
-                          {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(sale)}
                         </div>
                       </div>
                     </div>

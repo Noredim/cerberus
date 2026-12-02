@@ -44,8 +44,10 @@ from src.modules.tax_recovery.router import router as tax_recovery_router
 from src.modules.leads.router import router as leads_router
 from src.modules.integrations.google.router import router as google_integrations_router
 from src.modules.integrations.inside.router import router as inside_integrations_router
+from src.modules.integrations.inside.scheduler import start_inside_sync_scheduler, stop_inside_sync_scheduler
 from src.modules.marketing.router import router as marketing_router
 from src.modules.backup.scheduler import start_backup_scheduler, stop_backup_scheduler
+from src.modules.messaging.bounce_checker import start_email_bounce_scheduler, stop_email_bounce_scheduler
 
 from contextlib import asynccontextmanager
 from sqlalchemy.orm import configure_mappers
@@ -77,7 +79,30 @@ async def lifespan(app: FastAPI):
     except Exception as sched_err:
         print(f"[BACKUP SCHEDULER WARNING] Error starting backup scheduler: {sched_err}")
 
+    # Inicializar o agendador de sincronização automática Inside ERP (00:00 e 12:00)
+    try:
+        start_inside_sync_scheduler()
+    except Exception as inside_sched_err:
+        print(f"[INSIDE SCHEDULER WARNING] Error starting Inside ERP scheduler: {inside_sched_err}")
+
+    # Inicializar o verificador IMAP de bounces de e-mail (a cada 2 minutos)
+    try:
+        start_email_bounce_scheduler()
+    except Exception as bounce_err:
+        print(f"[EMAIL BOUNCE SCHEDULER WARNING] Error starting bounce checker: {bounce_err}")
+
     yield
+
+    try:
+        stop_email_bounce_scheduler()
+    except Exception:
+        pass
+
+    # Encerrar o agendador do Inside ERP
+    try:
+        stop_inside_sync_scheduler()
+    except Exception as inside_close_err:
+        print(f"[INSIDE SCHEDULER WARNING] Error stopping Inside ERP scheduler: {inside_close_err}")
 
     # Encerrar o agendador de backups
     try:

@@ -110,11 +110,6 @@ class PurchaseBudgetService:
         if not product:
             return
 
-        # If sync is triggered for a sales budget or licitacao, skip if catalog reference prices are already populated.
-        if sales_budget_id or licitacao_id:
-            if product.vlr_referencia_revenda is not None or product.vlr_referencia_uso_consumo is not None:
-                return
-
         now = datetime.now()
         prod_service = ProductService(db)
         ncm_service = NcmService(db)
@@ -351,7 +346,68 @@ class PurchaseBudgetService:
         }
 
     @staticmethod
+    def _validate_erp_only_products(db: Session, tenant_id: str, company_id: UUID, items: list):
+        """
+        Regra de Negócio (Pilar 2):
+        Quando a empresa utiliza integração ERP ativa (ou equipe com utiliza_apenas_itens_erp),
+        só é permitido lançar Orçamento de Compra a partir dos itens cadastrados no ERP (Stelmat)
+        e importados para dentro do Cerberus.
+        """
+        from src.modules.companies.models import CompanyInsideConfig, SalesTeam
+        from src.modules.products.models import ProductInsideStock
+
+        has_erp_config = db.query(CompanyInsideConfig).filter(
+            CompanyInsideConfig.company_id == company_id,
+            CompanyInsideConfig.estoque_is_active == True
+        ).first() is not None
+
+        has_erp_team = db.query(SalesTeam).filter(
+            SalesTeam.company_id == company_id,
+            SalesTeam.ativo == True,
+            SalesTeam.utiliza_apenas_itens_erp == True
+        ).first() is not None
+
+        if not (has_erp_config or has_erp_team):
+            return
+
+        for item_data in items:
+            pid = getattr(item_data, "product_id", None) or (item_data.get("product_id") if isinstance(item_data, dict) else None)
+            if not pid:
+                continue
+            prod = db.query(Product).filter(Product.id == pid, Product.tenant_id == tenant_id).first()
+            if not prod:
+                raise HTTPException(status_code=400, detail=f"Produto '{pid}' não encontrado no catálogo.")
+
+            has_stock_link = db.query(ProductInsideStock.id).filter(
+                ProductInsideStock.product_id == prod.id,
+                ProductInsideStock.empresa_erp == "1"
+            ).first() is not None
+
+            is_erp_product = bool(
+                has_stock_link
+                or prod.codigo_service is not None
+                or prod.inside_last_sync_at is not None
+                or (prod.categoria or "").upper() in ("PRODUTOS ERP", "SERVIÇOS ERP")
+            )
+            if not is_erp_product:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"O produto '{prod.nome}' ({prod.codigo}) não pertence à base sincronizada do Inside ERP (Stelmat). "
+                        f"Só é permitido lançar orçamento de compra a partir dos itens cadastrados no ERP e importados para o Cerberus."
+                    )
+                )
+
+    @staticmethod
     def create_budget(db: Session, tenant_id: str, company_id: UUID, data: PurchaseBudgetCreate) -> PurchaseBudget:
+        from datetime import timedelta
+        PurchaseBudgetService._validate_erp_only_products(db, tenant_id, company_id, data.items)
+        resolved_validade = data.validade
+        if resolved_validade is None:
+            if data.data_vencimento_inicial and (not data.data_orcamento or data.data_vencimento_inicial >= data.data_orcamento):
+                resolved_validade = data.data_vencimento_inicial
+            elif data.data_orcamento:
+                resolved_validade = data.data_orcamento + timedelta(days=30)
         db_budget = PurchaseBudget(
             tenant_id=tenant_id,
             company_id=company_id,
@@ -360,7 +416,7 @@ class PurchaseBudgetService:
             data_vencimento_inicial=data.data_vencimento_inicial,
             forma_pagamento_snapshot=data.forma_pagamento_snapshot,
             data_orcamento=data.data_orcamento,
-            validade=data.validade,
+            validade=resolved_validade,
             numero_orcamento=data.numero_orcamento,
             vendedor_nome=data.vendedor_nome,
             vendedor_telefone=data.vendedor_telefone,
@@ -421,6 +477,8 @@ class PurchaseBudgetService:
         db_budget = db.query(PurchaseBudget).filter(PurchaseBudget.id == budget_id, PurchaseBudget.tenant_id == tenant_id).first()
         if not db_budget:
             raise HTTPException(status_code=404, detail="Budget not found")
+
+        PurchaseBudgetService._validate_erp_only_products(db, tenant_id, db_budget.company_id, data.items)
         
         old_product_ids = {item.product_id for item in db_budget.items}
         
@@ -798,6 +856,23 @@ class PurchaseBudgetService:
                 nao_encontrados.append(item_data)
                 
         if auto_create_products and nao_encontrados and company_id:
+            from src.modules.companies.models import CompanyInsideConfig, SalesTeam
+            has_erp_restriction = (
+                db.query(CompanyInsideConfig).filter(
+                    CompanyInsideConfig.company_id == company_id,
+                    CompanyInsideConfig.estoque_is_active == True
+                ).first() is not None
+                or db.query(SalesTeam).filter(
+                    SalesTeam.company_id == company_id,
+                    SalesTeam.ativo == True,
+                    SalesTeam.utiliza_apenas_itens_erp == True
+                ).first() is not None
+            )
+            if has_erp_restriction:
+                raise HTTPException(
+                    status_code=400,
+                    detail="A criação automática de novos produtos via planilha está bloqueada porque a empresa utiliza apenas itens sincronizados do Inside ERP (Stelmat). Vincule os itens da planilha aos produtos já importados do ERP."
+                )
             created_and_linked = PurchaseBudgetService.batch_create_and_link_products(
                 db=db,
                 tenant_id=tenant_id,

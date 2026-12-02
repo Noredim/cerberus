@@ -3,10 +3,12 @@ from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any, Tuple
 from uuid import UUID
 import uuid
+import re
 
 from sqlalchemy.orm import Session
 from fastapi import HTTPException
 
+from src.modules.customers.models import Customer
 from src.modules.opportunity_kits.models import OpportunityKit
 from src.modules.opportunity_kits.service import OpportunityKitService
 from src.modules.companies.models import CommercialPolicy, CommercialPolicyRole, SalesTeamPolicy, Company
@@ -98,8 +100,14 @@ def calculate_express_pricing(
     if not kit:
         raise HTTPException(status_code=404, detail="Kit de oportunidade não encontrado.")
 
-    # Calculate standard financials
-    fin = kit_svc.calculate_financials(kit, tenant_id)
+    # Calculate standard financials (including sales_budget_id / sales_team_id / quantity demand context)
+    fin = kit_svc.calculate_financials(
+        kit,
+        tenant_id,
+        sales_budget_id=str(req.sales_budget_id) if getattr(req, "sales_budget_id", None) else None,
+        sales_team_id=str(req.sales_team_id) if req.sales_team_id else None,
+        quantity_multiplier=int(req.quantidade or 1),
+    )
     summary = fin.get("summary", {})
 
     is_venda = kit.tipo_contrato == "VENDA_EQUIPAMENTOS"
@@ -130,14 +138,9 @@ def calculate_express_pricing(
     acrescimo_pct = _d(req.acrescimo_percentual)
     valor_final_input = _d(req.valor_final) if req.valor_final is not None else None
 
-    # Mutual Exclusivity resolution:
-    if desconto_pct > 0:
-        acrescimo_pct = Decimal("0.0")
-        valor_unitario_final = _round2(valor_unitario_base * (Decimal("1.0") - (desconto_pct / Decimal("100.0"))))
-    elif acrescimo_pct > 0:
-        desconto_pct = Decimal("0.0")
-        valor_unitario_final = _round2(valor_unitario_base * (Decimal("1.0") + (acrescimo_pct / Decimal("100.0"))))
-    elif valor_final_input is not None and valor_final_input > 0:
+    # Mutual Exclusivity & Sovereign Final Price resolution:
+    # Quando `valor_final` é enviado (> 0), ele prevalece centavo a centavo sobre percentuais arredondados.
+    if valor_final_input is not None and valor_final_input > 0:
         valor_unitario_final = _round2(valor_final_input)
         if valor_unitario_base > 0:
             if valor_unitario_final < valor_unitario_base:
@@ -149,6 +152,15 @@ def calculate_express_pricing(
             else:
                 desconto_pct = Decimal("0.0")
                 acrescimo_pct = Decimal("0.0")
+        else:
+            desconto_pct = Decimal("0.0")
+            acrescimo_pct = Decimal("0.0")
+    elif desconto_pct > 0:
+        acrescimo_pct = Decimal("0.0")
+        valor_unitario_final = _round2(valor_unitario_base * (Decimal("1.0") - (desconto_pct / Decimal("100.0"))))
+    elif acrescimo_pct > 0:
+        desconto_pct = Decimal("0.0")
+        valor_unitario_final = _round2(valor_unitario_base * (Decimal("1.0") + (acrescimo_pct / Decimal("100.0"))))
     else:
         valor_unitario_final = _round2(valor_unitario_base)
         desconto_pct = Decimal("0.0")
@@ -472,6 +484,21 @@ def save_express_sale(
     if not req.items:
         raise HTTPException(status_code=400, detail="A venda express requer ao menos um kit.")
 
+    clean_customer_id = (req.customer_id or "").strip() or None
+    clean_customer_nome = (req.customer_nome or "").strip() or None
+
+    if not clean_customer_id and not clean_customer_nome:
+        raise HTTPException(status_code=400, detail="Informe o nome do cliente ou selecione um cliente cadastrado para a venda express.")
+
+    if clean_customer_id:
+        cust_obj = db.query(Customer).filter(
+            Customer.id == clean_customer_id,
+            Customer.tenant_id == tenant_id
+        ).first()
+        if not cust_obj:
+            raise HTTPException(status_code=404, detail="Cliente selecionado não encontrado.")
+        clean_customer_nome = cust_obj.nome_fantasia or cust_obj.razao_social or clean_customer_nome
+
     is_update = req.budget_id is not None
     budget = None
     old_state = None
@@ -493,7 +520,7 @@ def save_express_sale(
         if not budget:
             raise HTTPException(status_code=404, detail="Oportunidade/Orçamento não encontrado.")
 
-        if budget.status in ["GANHO", "PERDIDO"]:
+        if budget.status in ["GANHO", "ENVIADO_ERP", "PERDIDO"]:
             raise HTTPException(
                 status_code=400,
                 detail=f"Esta venda express já foi finalizada como {budget.status} e não pode ser alterada (somente leitura para emissão de proposta e visualização)."
@@ -526,7 +553,8 @@ def save_express_sale(
         budget = SalesBudget(
             tenant_id=tenant_id,
             company_id=UUID(company_id),
-            customer_id=req.customer_id,
+            customer_id=clean_customer_id,
+            cliente_nome_avulso=clean_customer_nome,
             sales_team_id=req.sales_team_id,
             vendedor_id=vendedor_id,
             forma_pagamento_id=req.forma_pagamento_id,
@@ -563,6 +591,7 @@ def save_express_sale(
     for item_input in req.items:
         pricing_req = ExpressKitPricingRequest(
             opportunity_kit_id=item_input.opportunity_kit_id,
+            sales_budget_id=budget.id,
             sales_team_id=req.sales_team_id,
             valor_final=item_input.valor_final,
             desconto_percentual=item_input.desconto_percentual,
@@ -628,15 +657,56 @@ def save_express_sale(
             )
             db.add(db_item)
         else:
+            kit_fin = kit_svc.calculate_financials(
+                cloned_kit,
+                tenant_id,
+                override_factor=pricing.fator_efetivo,
+                override_policy_id=str(pricing.commercial_policy_id) if pricing.commercial_policy_id else None,
+                sales_budget_id=str(budget.id)
+            )
+            kit_sum = kit_fin.get("summary", {}) if isinstance(kit_fin, dict) else {}
+            base_mensal_calc = _d(kit_sum.get("valor_mensal_kit") or pricing.valor_unitario_base or 0.0)
+            mensal_scale = (pricing.valor_unitario_final / base_mensal_calc) if base_mensal_calc > Decimal("0.0") else Decimal("1.0")
+            aliq_imp_tot = _d(kit_sum.get("aliq_total_impostos") or 0.0)
+            imp_mensal_base = _d(kit_sum.get("valor_impostos") or 0.0)
+            imp_mensal_unit = _round2(imp_mensal_base * mensal_scale) if imp_mensal_base > Decimal("0.0") else _round2(pricing.valor_unitario_final * (aliq_imp_tot / Decimal("100.0")))
+            rec_liq_unit = _round2(pricing.valor_unitario_final - imp_mensal_unit)
+            prazo_kit_meses = int(getattr(cloned_kit, "prazo_contrato_meses", None) or budget.prazo_contrato_meses or 36)
+
             db_item = RentalBudgetItem(
                 budget_id=budget.id,
                 opportunity_kit_id=cloned_kit.id,
+                is_kit_instalacao=(pricing.tipo_contrato == "INSTALACAO"),
                 tipo_contrato_kit=pricing.tipo_contrato,
+                prazo_contrato=prazo_kit_meses,
+                custo_op_mensal_kit=_d(kit_sum.get("custo_operacional_mensal_kit") or 0.0),
+                kit_pis=_d(getattr(cloned_kit, "aliq_pis", 0.0) or 0.0),
+                kit_cofins=_d(getattr(cloned_kit, "aliq_cofins", 0.0) or 0.0),
+                kit_csll=_d(getattr(cloned_kit, "aliq_csll", 0.0) or 0.0),
+                kit_irpj=_d(getattr(cloned_kit, "aliq_irpj", 0.0) or 0.0),
+                kit_iss=_d(getattr(cloned_kit, "aliq_iss", 0.0) or 0.0),
+                kit_vlt_manut=_round2(_d(kit_sum.get("vlt_manut") or 0.0) * mensal_scale),
+                kit_valor_mensal=pricing.valor_unitario_final,
+                kit_valor_impostos=imp_mensal_unit,
+                kit_receita_liquida=rec_liq_unit,
+                kit_lucro_mensal=pricing.lucro_unitario_estimado,
+                kit_margem=pricing.margem_estimada,
+                kit_faturamento_separado=bool(getattr(cloned_kit, "faturamento_separado", False)),
+                kit_investimento_total=_d(kit_sum.get("investimento_total") or pricing.custo_unitario or 0.0),
+                kit_comissao=_round2(pricing.valor_comissao_liquida / qtd_dec),
+                kit_perc_comissao=pricing.comissao_percentual,
+                kit_despesas_adm=_round2(_d(kit_sum.get("vlt_despesas_adm") or 0.0) * mensal_scale),
+                kit_vlr_instal_calc=_d(kit_sum.get("vlr_instal_calc") or 0.0),
+                kit_parcela_locacao=_round2(_d(kit_sum.get("valor_parcela_locacao") or 0.0) * mensal_scale),
+                kit_venda_unit_monitoramento=_round2(_d(kit_sum.get("venda_unit_monitoramento") or 0.0) * mensal_scale),
                 custo_aquisicao_unit=pricing.custo_unitario,
                 custo_total_aquisicao=pricing.custo_unitario,
                 fator_margem=pricing.fator_efetivo,
                 valor_venda_equipamento=pricing.valor_unitario_final,
                 valor_mensal=pricing.valor_unitario_final,
+                perc_impostos_total=aliq_imp_tot,
+                impostos_mensal=imp_mensal_unit,
+                receita_liquida_mensal=rec_liq_unit,
                 perc_comissao=pricing.comissao_percentual,
                 comissao_mensal=_round2(pricing.valor_comissao_liquida / qtd_dec),
                 dsr_mensal=_round2(pricing.valor_dsr / qtd_dec),
@@ -665,7 +735,8 @@ def save_express_sale(
         })
 
     budget.valor_total = total_budget_value
-    budget.customer_id = req.customer_id
+    budget.customer_id = clean_customer_id
+    budget.cliente_nome_avulso = clean_customer_nome
     budget.sales_team_id = req.sales_team_id
     budget.vendedor_id = vendedor_id
     budget.forma_pagamento_id = req.forma_pagamento_id
@@ -700,6 +771,8 @@ def save_express_sale(
     budget.proposal_custom_groupings = groupings
 
     if has_any_requiring_approval:
+        budget.status = "EM_APROVACAO_INTERNA"
+    elif budget.status == "EM_APROVACAO_INTERNA":
         budget.status = "EM_LANCAMENTO"
 
     if is_update:
@@ -850,12 +923,32 @@ def finalize_express_sale(
         raise HTTPException(status_code=404, detail="Orçamento de Venda Express não encontrado.")
 
     target_status = req.status.value if hasattr(req.status, 'value') else str(req.status)
-    if target_status not in ["GANHO", "PERDIDO"]:
-        raise HTTPException(status_code=400, detail="Status de finalização inválido. Escolha GANHO ou PERDIDO.")
+    if target_status not in ["GANHO", "EM_CADASTRO_CLIENTE", "PERDIDO"]:
+        raise HTTPException(status_code=400, detail="Status de finalização inválido.")
 
     status_anterior = budget.status
 
-    if target_status == "GANHO" and status_anterior not in ["APROVADO", "GANHO"]:
+    if req.customer_id and str(req.customer_id).strip():
+        linked_cust = db.query(Customer).filter(
+            Customer.id == str(req.customer_id).strip(),
+            Customer.tenant_id == tenant_id
+        ).first()
+        if not linked_cust:
+            raise HTTPException(status_code=404, detail="Cliente informado para fechamento não encontrado.")
+        budget.customer_id = linked_cust.id
+        budget.cliente_nome_avulso = linked_cust.nome_fantasia or linked_cust.razao_social or budget.cliente_nome_avulso
+        db.add(budget)
+        db.flush()
+
+    is_winning_flow = target_status in ["GANHO", "EM_CADASTRO_CLIENTE"]
+
+    if is_winning_flow:
+        from src.modules.sales_budgets.service import validate_opportunity_stock_and_quotes
+        stock_val = validate_opportunity_stock_and_quotes(db, budget)
+        if not stock_val["is_valid"]:
+            raise HTTPException(status_code=400, detail=stock_val["blocking_message"])
+
+    if is_winning_flow and status_anterior not in ["APROVADO", "GANHO", "EM_CADASTRO_CLIENTE", "ENVIADO_ERP"]:
         for it in list(budget.items) + list(budget.rental_items):
             if it.opportunity_kit_id:
                 try:
@@ -879,11 +972,24 @@ def finalize_express_sale(
                 except Exception:
                     pass
 
-    budget.status = target_status
-
-    if target_status == "GANHO":
-        desc = "Venda Express finalizada com status GANHA."
+    onboarding_info = None
+    if is_winning_flow:
+        from src.modules.sales_budgets import onboarding_service
+        budget.status = "EM_CADASTRO_CLIENTE"
+        link = onboarding_service.create_or_refresh_onboarding_link(
+            db=db,
+            budget=budget,
+            recipient_whatsapp=req.recipient_whatsapp,
+            recipient_email=req.recipient_email,
+            frontend_origin=req.frontend_origin,
+        )
+        onboarding_info = onboarding_service.serialize_onboarding_link(link, req.frontend_origin)
+        desc = (
+            f"Venda Express confirmada como Ganha — Link de Ficha Cadastral gerado para o cliente "
+            f"(WhatsApp: {req.recipient_whatsapp or 'N/I'} | E-mail: {req.recipient_email or 'N/I'})."
+        )
     else:
+        budget.status = "PERDIDO"
         desc = f"Venda Express finalizada com status PERDIDA. Motivo: {req.motivo_perda or 'Não informado'}."
 
     hist = SalesBudgetHistory(
@@ -891,7 +997,7 @@ def finalize_express_sale(
         tenant_id=tenant_id,
         versao=budget.versao or 1,
         status_anterior=status_anterior,
-        status_novo=target_status,
+        status_novo=budget.status,
         usuario_id=str(current_user.id) if current_user else "sistema",
         descricao=desc,
         data_movimentacao=datetime.now(timezone.utc)
@@ -904,5 +1010,6 @@ def finalize_express_sale(
         "success": True,
         "message": desc,
         "budget_id": str(budget.id),
-        "status": budget.status
+        "status": budget.status,
+        "onboarding_link": onboarding_info,
     }

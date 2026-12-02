@@ -13,6 +13,9 @@ from .schemas import (
     IntegrationLogsPaginated,
     BatchLinkRequest,
     BatchLinkResponse,
+    LinkServiceCorrelationRequest,
+    LinkProductCorrelationRequest,
+    SendSalesBudgetToInsideResponse,
 )
 
 router = APIRouter(prefix="/companies/{company_id}/inside", tags=["Inside ERP Integration"])
@@ -274,5 +277,137 @@ def get_multi_stock_summary(
     return InsideIntegrationService.get_multi_stock_summary(
         db=db,
         company_id=company_id,
+    )
+
+
+@router.get("/catalog/produtos")
+def search_inside_catalog_produtos(
+    company_id: UUID,
+    search: Optional[str] = Query(None, description="Descrição ou código do produto no Inside ERP"),
+    cod_produto: Optional[int] = Query(None, description="Código exato do produto no Inside ERP"),
+    page: int = Query(1, ge=1),
+    size: int = Query(30, ge=1, le=200),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Consulta o catálogo de Produtos do Inside ERP em tempo real (com status de operação)."""
+    return InsideIntegrationService.search_inside_catalog_produtos(
+        db=db,
+        company_id=company_id,
+        search=search,
+        cod_produto=cod_produto,
+        page=page,
+        size=size,
+    )
+
+
+@router.get("/catalog/servicos")
+def search_inside_catalog_servicos(
+    company_id: UUID,
+    search: Optional[str] = Query(None, description="Descrição ou código do serviço no Inside ERP"),
+    cod_servico: Optional[int] = Query(None, description="Código exato do serviço no Inside ERP"),
+    page: int = Query(1, ge=1),
+    size: int = Query(30, ge=1, le=200),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Consulta o catálogo de Serviços do Inside ERP em tempo real (com status de operação)."""
+    return InsideIntegrationService.search_inside_catalog_servicos(
+        db=db,
+        company_id=company_id,
+        search=search,
+        cod_servico=cod_servico,
+        page=page,
+        size=size,
+    )
+
+
+@router.get("/correlation/products-list")
+def list_products_for_correlation(
+    company_id: UUID,
+    search: Optional[str] = Query(None),
+    only_pending: bool = Query(False),
+    limit: int = Query(80, ge=1, le=300),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Lista Produtos Físicos do Cerberus separados de Serviços para correlação com codProduto do Inside."""
+    return InsideIntegrationService.list_products_for_correlation(
+        db=db,
+        company_id=company_id,
+        search=search,
+        only_pending=only_pending,
+        limit=limit,
+    )
+
+
+@router.post("/correlation/link-product")
+def link_product_correlation(
+    company_id: UUID,
+    payload: LinkProductCorrelationRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Correlaciona um Produto Físico do Cerberus a um codProduto ativo/em operação no Inside ERP."""
+    uid = UUID(str(current_user.id)) if str(current_user.id).count("-") == 4 else None
+    return InsideIntegrationService.link_product_correlation_validated(
+        db=db,
+        company_id=company_id,
+        product_id=payload.product_id,
+        cod_produto=payload.cod_produto,
+        user_id=uid,
+    )
+
+
+@router.get("/correlation/services-list")
+def list_services_for_correlation(
+    company_id: UUID,
+    search: Optional[str] = Query(None),
+    only_pending: bool = Query(False),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Lista Kits de Recorrência Mensal / Instalação, Serviços Próprios e Serviços de Catálogo para correlação com codServico."""
+    return InsideIntegrationService.list_services_for_correlation(
+        db=db,
+        company_id=company_id,
+        search=search,
+        only_pending=only_pending,
+    )
+
+
+@router.post("/correlation/link-service")
+def link_service_correlation(
+    company_id: UUID,
+    payload: LinkServiceCorrelationRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Correlaciona um Kit de Recorrência / Serviço do Cerberus a um codServico ativo/em operação no Inside ERP."""
+    uid = UUID(str(current_user.id)) if str(current_user.id).count("-") == 4 else None
+    return InsideIntegrationService.link_service_correlation_validated(
+        db=db,
+        company_id=company_id,
+        entity_type=payload.entity_type,
+        entity_id=payload.entity_id,
+        cod_servico=payload.cod_servico,
+        user_id=uid,
+    )
+
+
+@router.post("/send/sales-budget/{budget_id}", response_model=SendSalesBudgetToInsideResponse)
+def send_sales_budget_to_inside(
+    company_id: UUID,
+    budget_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Envia orçamento/venda aprovada ao Inside ERP (Empresa 1 - Stelmat) após validar 100% das correlações."""
+    uid = UUID(str(current_user.id)) if str(current_user.id).count("-") == 4 else None
+    return InsideIntegrationService.send_sales_budget_to_inside(
+        db=db,
+        company_id=company_id,
+        budget_id=budget_id,
+        user_id=uid,
     )
 

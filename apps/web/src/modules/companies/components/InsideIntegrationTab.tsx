@@ -10,6 +10,7 @@ import {
     type InsideTestConnectionResponse, 
     type IntegrationLogItem 
 } from '../../../services/insideIntegrationApi';
+import { InsideCatalogCorrelationPanel } from './InsideCatalogCorrelationPanel';
 
 interface InsideIntegrationTabProps {
     companyId?: string;
@@ -967,7 +968,9 @@ export const InsideIntegrationTab: React.FC<InsideIntegrationTabProps> = ({ comp
                                     <strong>Stelseg (Secundário):</strong> {syncMultiStockResult.stelseg_secundario?.vinculados} vinculados, {syncMultiStockResult.stelseg_secundario?.criados} criados.
                                 </div>
                                 <div>
-                                    <strong>Stelmat (Novos):</strong> {syncMultiStockResult.stelmat_novos?.vinculados} vinculados, {syncMultiStockResult.stelmat_novos?.criados} criados.
+                                    <strong>Empresa 01 — Stelmat (Catálogo + Novos):</strong>{' '}
+                                    {syncMultiStockResult.stelmat_novos?.vinculados} atualizados,{' '}
+                                    {syncMultiStockResult.stelmat_novos?.criados} criados (total: {syncMultiStockResult.stelmat_novos?.total_erp} itens).
                                 </div>
                                 <div>
                                     <strong>Serviços:</strong> {syncMultiStockResult.servicos_erp?.vinculados} vinculados, {syncMultiStockResult.servicos_erp?.criados} criados.
@@ -999,6 +1002,17 @@ export const InsideIntegrationTab: React.FC<InsideIntegrationTabProps> = ({ comp
                     </div>
                 )}
             </div>
+
+            {/* Painel de Correlação Explícita de Serviços (codServico) e Produtos (codProduto) */}
+            {companyId && (
+                <InsideCatalogCorrelationPanel
+                    companyId={companyId}
+                    onCorrelationChanged={() => {
+                        fetchLogs();
+                        loadMultiStockSummary();
+                    }}
+                />
+            )}
 
             {/* Histórico de Auditoria / Logs */}
             <div className="space-y-4 pt-4 border-t border-border-subtle">

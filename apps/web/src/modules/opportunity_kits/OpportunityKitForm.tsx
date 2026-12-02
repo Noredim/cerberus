@@ -371,6 +371,8 @@ interface KitFormValues {
   licitacao_item_id?: string;
   commercial_policy_id?: string;
   margem_minima_desejada?: number | '';
+  codigo_service?: number | '';
+  ativo?: boolean;
 }
 
 export interface OpportunityKitFormProps {
@@ -575,18 +577,34 @@ export const OpportunityKitForm = ({
     custo_monitoramento_unitario: 0,
     fator_monitoramento: 1.0,
     margem_minima_desejada: '',
+    codigo_service: '',
+    ativo: true,
   });
 
+  const hasInitializedDefaultTeam = useRef(false);
   useEffect(() => {
-    if (userTeams.length > 0 && !form.sales_team_id && !form.sales_teams?.length) {
-      const defaultTeamId = initialSalesTeamId || opportunitySalesTeamId || userTeams[0].id;
+    const fixedTeamId = (initialSalesTeamId || opportunitySalesTeamId) ?? undefined;
+    if (fixedTeamId) {
+      if (form.sales_team_id !== fixedTeamId) {
+        setForm(prev => ({
+          ...prev,
+          sales_team_id: fixedTeamId,
+          sales_teams: [fixedTeamId]
+        }));
+      }
+      hasInitializedDefaultTeam.current = true;
+      return;
+    }
+    if (!kitId && !hasInitializedDefaultTeam.current && userTeams.length > 0 && !form.sales_team_id && !form.sales_teams?.length) {
+      hasInitializedDefaultTeam.current = true;
+      const defaultTeamId = userTeams[0].id;
       setForm(prev => ({
         ...prev,
         sales_team_id: defaultTeamId,
         sales_teams: [defaultTeamId]
       }));
     }
-  }, [userTeams, form.sales_team_id, form.sales_teams, initialSalesTeamId, opportunitySalesTeamId]);
+  }, [userTeams, kitId, form.sales_team_id, form.sales_teams, initialSalesTeamId, opportunitySalesTeamId]);
 
   useEffect(() => {
     const fetchItemDetails = async () => {
@@ -740,6 +758,8 @@ export const OpportunityKitForm = ({
       data.tipo_precificacao = data.tipo_precificacao || 'DINAMICO_CUSTO';
       data.valor_venda_fixo = data.valor_venda_fixo != null ? Number(data.valor_venda_fixo) : '';
       data.valor_locacao_mensal_fixo = data.valor_locacao_mensal_fixo != null ? Number(data.valor_locacao_mensal_fixo) : '';
+      data.codigo_service = data.codigo_service != null ? Number(data.codigo_service) : '';
+      data.ativo = data.ativo ?? true;
 
       setForm(data);
       isInitialLoad.current = false;
@@ -987,6 +1007,8 @@ export const OpportunityKitForm = ({
       fator_manutencao: data.fator_manutencao === '' ? null : data.fator_manutencao,
       qtd_meses_manutencao: data.qtd_meses_manutencao === '' ? null : data.qtd_meses_manutencao,
       margem_minima_desejada: data.margem_minima_desejada === '' || data.margem_minima_desejada === undefined ? null : data.margem_minima_desejada,
+      codigo_service: data.codigo_service === '' || data.codigo_service === undefined || Number(data.codigo_service) <= 0 ? null : Number(data.codigo_service),
+      ativo: data.ativo ?? true,
       faturamento_servico_separado: data.faturamento_servico_separado || false,
       tipo_precificacao: data.tipo_precificacao || 'DINAMICO_CUSTO',
       valor_venda_fixo: data.tipo_precificacao === 'PRECO_FIXO' && data.valor_venda_fixo !== '' && data.valor_venda_fixo !== undefined ? Number(data.valor_venda_fixo) : null,
@@ -2828,6 +2850,39 @@ export const OpportunityKitForm = ({
                 />
               </div>
 
+              {(['LOCACAO', 'COMODATO', 'INSTALACAO'].includes(form.tipo_contrato) || (form.items || []).length === 0) && (
+                <div className="md:col-span-2 border border-emerald-500/30 rounded-xl p-4 bg-emerald-500/5">
+                  <label className="block text-sm font-semibold mb-1 text-text-primary">
+                    Cód. Serviço Inside ERP (`codServico`) — Integração Stelmat
+                  </label>
+                  <p className="text-xs text-text-muted mb-2.5">
+                    Informe o código numérico do serviço correspondente no Inside ERP (ex: <strong>203</strong> — SERVIÇO DE INTEGRACAO CERBERUS). Obrigatório e deve estar em operação para liberar o envio ao ERP.
+                  </p>
+                  <div className="flex flex-wrap items-center gap-4">
+                    <Input
+                      type="number"
+                      min={1}
+                      value={form.codigo_service === undefined ? '' : form.codigo_service}
+                      onChange={(e) => {
+                        const raw = e.target.value.trim();
+                        handleInputChange('codigo_service', raw === '' ? '' : parseInt(raw, 10));
+                      }}
+                      placeholder="Ex: 203"
+                      className="max-w-[200px] font-mono font-bold"
+                    />
+                    <label className="inline-flex items-center gap-2 text-xs font-semibold text-text-secondary cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={form.ativo !== false}
+                        onChange={(e) => handleInputChange('ativo', e.target.checked)}
+                        className="rounded border-border-strong"
+                      />
+                      Correlação Ativa e Em Operação no Cerberus
+                    </label>
+                  </div>
+                </div>
+              )}
+
               <div className="md:col-span-2 border border-border-subtle rounded-xl p-4 bg-bg-surface/50">
                 <label className="block text-sm font-semibold mb-2 text-text-primary">Equipes de Venda Autorizadas</label>
                 
@@ -2860,14 +2915,14 @@ export const OpportunityKitForm = ({
                                 checked={isChecked}
                                 onChange={() => {
                                   const currentTeams = form.sales_teams || [];
-                                  if (isChecked) {
-                                    handleInputChange(
-                                      'sales_teams',
-                                      currentTeams.filter((id) => id !== team.id)
-                                    );
-                                  } else {
-                                    handleInputChange('sales_teams', [...currentTeams, team.id]);
-                                  }
+                                  const nextTeams = isChecked
+                                    ? currentTeams.filter((id) => id !== team.id)
+                                    : [...currentTeams, team.id];
+                                  setForm(prev => ({
+                                    ...prev,
+                                    sales_teams: nextTeams,
+                                    sales_team_id: nextTeams[0] || undefined
+                                  }));
                                 }}
                                 className="h-4 w-4 rounded border-border-strong text-brand-primary focus:ring-brand-primary"
                               />
@@ -3842,7 +3897,12 @@ export const OpportunityKitForm = ({
               onSelectMany={handleAddProducts}
               salesBudgetId={form.sales_budget_id || sourceBudgetId || undefined}
               licitacaoId={form.licitacao_id}
-              salesTeamId={initialSalesTeamId || opportunitySalesTeamId || form.sales_team_id || (form.sales_teams && form.sales_teams[0])}
+              salesTeamId={
+                initialSalesTeamId ||
+                opportunitySalesTeamId ||
+                (form.sales_teams && form.sales_teams.length > 0 ? form.sales_teams[0] : form.sales_team_id) ||
+                undefined
+              }
             />
           </section>
 

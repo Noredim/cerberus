@@ -97,6 +97,8 @@ class OpportunityKitBase(BaseModel):
     licitacao_item_id: Optional[UUID] = None
     nome_kit: str
     descricao_kit: Optional[str] = None
+    codigo_service: Optional[int] = None
+    ativo: bool = True
     quantidade_kits: int = Field(default=1)
     tipo_contrato: str
     tipo_precificacao: Optional[str] = Field(default="DINAMICO_CUSTO")
@@ -176,6 +178,8 @@ class OpportunityKitUpdate(BaseModel):
 
     nome_kit: Optional[str] = None
     descricao_kit: Optional[str] = None
+    codigo_service: Optional[int] = None
+    ativo: Optional[bool] = None
     quantidade_kits: Optional[int] = None
     tipo_contrato: Optional[str] = None
     tipo_precificacao: Optional[str] = None

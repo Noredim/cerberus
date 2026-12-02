@@ -71,3 +71,25 @@ class BatchLinkResponse(BaseModel):
     errors: List[str]
     message: str
 
+
+class LinkServiceCorrelationRequest(BaseModel):
+    entity_type: str  # KIT | OWN_SERVICE | PRODUCT_SERVICE
+    entity_id: UUID
+    cod_servico: Optional[int] = None
+
+
+class LinkProductCorrelationRequest(BaseModel):
+    product_id: UUID
+    cod_produto: Optional[int] = None
+
+
+class SendSalesBudgetToInsideResponse(BaseModel):
+    success: bool
+    message: str
+    inside_orcamento_id: int
+    inside_cliente_id: Optional[int] = None
+    inside_prospect_id: Optional[int] = None
+    produtos_enviados: List[Dict[str, Any]] = []
+    servicos_enviados: List[Dict[str, Any]] = []
+
+

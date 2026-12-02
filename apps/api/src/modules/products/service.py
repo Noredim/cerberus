@@ -1,5 +1,5 @@
 from sqlalchemy.orm import Session
-from sqlalchemy import or_, and_, exists, func, desc, case
+from sqlalchemy import or_, and_, exists, func, desc, case, String
 from src.core.search import unaccent_ilike, unaccent_startswith, unaccent_word_startswith
 from .models import Product, ProductSupplier
 from .schemas import ProductCreate, ProductUpdate
@@ -15,14 +15,41 @@ class ProductService:
     def __init__(self, db: Session):
         self.db = db
 
+    def _get_max_sku_number(self, tenant_id: str) -> Any:
+        existing_codes = [
+            row[0] for row in self.db.query(Product.codigo).filter(Product.tenant_id == tenant_id).all()
+            if row[0]
+        ]
+        used_set = set(existing_codes)
+        max_num = len(existing_codes)
+        for code in existing_codes:
+            m = re.match(r'^PRD-(\d+)$', str(code).strip().upper())
+            if m:
+                val = int(m.group(1))
+                if val > max_num:
+                    max_num = val
+        return max_num, used_set
+
+    def create_sku_allocator(self, tenant_id: str):
+        """Retorna função geradora O(1) de SKUs sequenciais sem colisão para importações em lote."""
+        state = list(self._get_max_sku_number(tenant_id))  # [max_num, used_set]
+
+        def _next_sku() -> str:
+            while True:
+                state[0] += 1
+                candidate = f"PRD-{state[0]:04d}"
+                if candidate not in state[1]:
+                    state[1].add(candidate)
+                    return candidate
+
+        return _next_sku
+
     def _generate_sku(self, tenant_id: str) -> str:
-        # Simple SKU generation: PRD-XXXX
-        last_product = self.db.query(Product).filter(
-            Product.tenant_id == tenant_id
-        ).order_by(desc(Product.created_at)).first()
-        
-        count = self.db.query(Product).filter(Product.tenant_id == tenant_id).count()
-        next_id = count + 1
+        # Collision-safe SKU generation: PRD-XXXX
+        max_num, used_set = self._get_max_sku_number(tenant_id)
+        next_id = max_num + 1
+        while f"PRD-{next_id:04d}" in used_set:
+            next_id += 1
         return f"PRD-{next_id:04d}"
 
     def create_product(self, tenant_id: str, payload: ProductCreate) -> Product:
@@ -136,10 +163,6 @@ class ProductService:
                 PurchaseBudgetItem.product_id.isnot(None)
             )
 
-            if not budget or not getattr(budget, "usar_produtos_gerais", False):
-                is_strict_pb = True
-                query = query.filter(Product.id.in_(linked_pb_product_ids))
-
         elif licitacao_id:
             from src.modules.licitacoes.models import Licitacao
             from src.modules.purchase_budgets.models import PurchaseBudget, PurchaseBudgetItem
@@ -152,16 +175,12 @@ class ProductService:
                 PurchaseBudgetItem.product_id.isnot(None)
             )
 
-            if not lic or not getattr(lic, "usar_produtos_gerais", False):
-                is_strict_pb = True
-                query = query.filter(Product.id.in_(linked_pb_product_ids))
-
         has_custom_erp_order = None
         from src.modules.products.models import ProductInsideStock
 
         if empresa_erp:
             emp_str = str(empresa_erp).strip()
-            # 1. Possui estoque registrado diretamente nesta empresa ERP
+            # 1. Possui estoque registrado diretamente nesta empresa ERP (inclusive saldo 0)
             has_direct_erp = exists().where(
                 and_(
                     ProductInsideStock.product_id == Product.id,
@@ -175,18 +194,14 @@ class ProductService:
                     ProductInsideStock.empresa_erp == emp_str
                 )
             )
-            # 3. OU serviço cadastrado no ERP
-            has_service_erp = and_(
-                Product.tipo == "SERVICO",
-                Product.codigo_service != None
-            )
+            # 3. OU produto/serviço cadastrado no ERP
+            has_service_erp = Product.codigo_service.isnot(None)
             erp_cond = or_(has_direct_erp, has_corr_erp, has_service_erp)
 
-            if not is_strict_pb:
-                if linked_pb_product_ids is not None:
-                    query = query.filter(or_(Product.id.in_(linked_pb_product_ids), erp_cond))
-                else:
-                    query = query.filter(erp_cond)
+            if linked_pb_product_ids is not None:
+                query = query.filter(or_(Product.id.in_(linked_pb_product_ids), erp_cond))
+            else:
+                query = query.filter(erp_cond)
 
             # Priorização na ordenação:
             # 1º: Saldo > 0 nesta empresa
@@ -206,15 +221,43 @@ class ProductService:
                 )
             )
             has_custom_erp_order = (has_stock_pos, has_cost_pos)
-        elif only_erp_correlated:
-            has_any_erp = exists().where(ProductInsideStock.product_id == Product.id) | (Product.codigo_service != None) | (Product.correlated_product_id != None)
-            if not is_strict_pb:
+        elif only_erp_correlated is not None:
+            has_any_erp = (
+                exists().where(
+                    and_(
+                        ProductInsideStock.product_id == Product.id,
+                        ProductInsideStock.empresa_erp == "1"
+                    )
+                )
+                | (Product.codigo_service != None)
+                | (Product.correlated_product_id != None)
+            )
+            if only_erp_correlated:
                 if linked_pb_product_ids is not None:
                     query = query.filter(or_(Product.id.in_(linked_pb_product_ids), has_any_erp))
                 else:
                     query = query.filter(has_any_erp)
+                has_stock_pos = exists().where(
+                    and_(
+                        ProductInsideStock.product_id == Product.id,
+                        ProductInsideStock.empresa_erp == "1",
+                        ProductInsideStock.saldo > 0
+                    )
+                )
+                has_cost_pos = exists().where(
+                    and_(
+                        ProductInsideStock.product_id == Product.id,
+                        ProductInsideStock.empresa_erp == "1",
+                        ProductInsideStock.custo > 0
+                    )
+                )
+                has_custom_erp_order = (has_stock_pos, has_cost_pos)
+            else:
+                query = query.filter(~has_any_erp)
 
         # Regra de Equipe Comercial com utiliza_apenas_itens_erp
+        # - Quando utiliza_apenas_itens_erp == True: traz todos os itens do estoque da Empresa 01 (Stelmat Novos), inclusive os zerados.
+        # - Quando utiliza_apenas_itens_erp == False (ou não marcado): libera TODOS os registros de produtos cadastrados.
         effective_team_id = sales_team_id or (getattr(budget, "sales_team_id", None) if budget else None)
         has_stelseg_priority = None
         if effective_team_id and not empresa_erp:
@@ -222,114 +265,144 @@ class ProductService:
 
             team = self.db.query(SalesTeam).filter(SalesTeam.id == effective_team_id).first()
             if team and getattr(team, "utiliza_apenas_itens_erp", False):
-                team_name_upper = (team.nome or "").upper()
-                if "STELMAT" in team_name_upper:
-                    # Equipe STELMAT: Apenas produtos com estoque na Empresa 01 tipo 'NOVOS'
-                    has_stelmat_novos = exists().where(
+                has_stelmat_novos = or_(
+                    exists().where(
                         and_(
                             ProductInsideStock.product_id == Product.id,
-                            ProductInsideStock.empresa_erp == "1",
-                            ProductInsideStock.tipo_estoque == "NOVOS"
+                            ProductInsideStock.empresa_erp == "1"
                         )
-                    )
-                    if not is_strict_pb:
-                        if linked_pb_product_ids is not None:
-                            query = query.filter(or_(Product.id.in_(linked_pb_product_ids), has_stelmat_novos))
-                        else:
-                            query = query.filter(has_stelmat_novos)
-                elif "STELSEG" in team_name_upper:
-                    # Equipe STELSEG: Deve obrigatoriamente ter correlacionamento (Empresa 01 ou Empresa 02)
-                    has_any_erp = exists().where(ProductInsideStock.product_id == Product.id) | (Product.codigo_service != None)
-                    if not is_strict_pb:
-                        if linked_pb_product_ids is not None:
-                            query = query.filter(or_(Product.id.in_(linked_pb_product_ids), has_any_erp))
-                        else:
-                            query = query.filter(has_any_erp)
-                    # Prioridade 1: Empresa 02 com saldo > 0
-                    has_stelseg_priority = exists().where(
+                    ),
+                    exists().where(
                         and_(
-                            ProductInsideStock.product_id == Product.id,
-                            ProductInsideStock.empresa_erp == "2",
-                            ProductInsideStock.saldo > 0
+                            ProductInsideStock.product_id == Product.correlated_product_id,
+                            ProductInsideStock.empresa_erp == "1"
                         )
-                    )
-                    # Prioridade 2: Fallback Empresa 01 com saldo > 0
-                    has_stelmat_fallback_priority = exists().where(
-                        and_(
-                            ProductInsideStock.product_id == Product.id,
-                            ProductInsideStock.empresa_erp == "1",
-                            ProductInsideStock.saldo > 0
-                        )
-                    )
+                    ),
+                    Product.codigo_service.isnot(None)
+                )
+                if linked_pb_product_ids is not None:
+                    query = query.filter(or_(Product.id.in_(linked_pb_product_ids), has_stelmat_novos))
                 else:
-                    # Qualquer outra equipe com a flag ativada: obrigatoriamente correlacionado com ERP
-                    has_any_erp = exists().where(ProductInsideStock.product_id == Product.id) | (Product.codigo_service != None)
-                    if not is_strict_pb:
-                        if linked_pb_product_ids is not None:
-                            query = query.filter(or_(Product.id.in_(linked_pb_product_ids), has_any_erp))
-                        else:
-                            query = query.filter(has_any_erp)
+                    query = query.filter(has_stelmat_novos)
+
+                has_stelseg_priority = exists().where(
+                    and_(
+                        ProductInsideStock.product_id == Product.id,
+                        ProductInsideStock.empresa_erp == "1",
+                        ProductInsideStock.saldo > 0
+                    )
+                )
         
         relevance_score = None
         if q and q.strip():
             q_stripped = q.strip()
             has_trailing_space = q.endswith(" ")
-            tokens = [t for t in q_stripped.split() if t]
+            raw_tokens = [t for t in re.split(r'[\s,;]+', q_stripped) if t]
+            # Remove prefixos de rótulos caso o usuário copie e cole do card (ex: "SKU: PRD-3349", "Inside: 10057", "NCM: 85176262")
+            label_words = {"sku", "sku:", "inside", "inside:", "erp", "erp:", "ncm", "ncm:", "cod", "cod:", "codigo", "codigo:", "código", "código:"}
+            filtered_tokens = [t for t in raw_tokens if t.lower() not in label_words]
+            tokens = filtered_tokens if filtered_tokens else raw_tokens
+
             q_clean = re.sub(r'\D', '', q_stripped)
+            q_alnum = re.sub(r'[^a-zA-Z0-9]', '', q_stripped)
 
             u_nome = func.unaccent(Product.nome)
-            u_cod = func.unaccent(Product.codigo)
+            u_cod = func.unaccent(func.coalesce(Product.codigo, ''))
+            u_desc = func.unaccent(func.coalesce(Product.descricao, ''))
+            u_marca = func.unaccent(func.coalesce(Product.marca, ''))
+            u_fab = func.unaccent(func.coalesce(Product.fabricante, ''))
+            u_cat = func.unaccent(func.coalesce(Product.categoria, ''))
+            u_nome_alnum = func.regexp_replace(u_nome, '[^a-zA-Z0-9]', '', 'g')
+            u_cod_alnum = func.regexp_replace(u_cod, '[^a-zA-Z0-9]', '', 'g')
 
-            # Se a busca for estritamente numérica ou formato de código (ex: "8504.40.40" ou "6917")
             is_pure_code = re.sub(r'[\.\-\/\s]', '', q_stripped).isdigit()
 
-            # --- FILTROS WHERE ---
-            nome_filters = [unaccent_ilike(Product.nome, q_stripped)]
-            if len(tokens) > 1:
-                nome_filters.append(and_(*[unaccent_ilike(Product.nome, t) for t in tokens]))
+            def _build_single_token_filter(tok: str):
+                tok_clean = tok.strip().strip(':')
+                if not tok_clean:
+                    return True
+                tok_digits = re.sub(r'\D', '', tok_clean)
+                tok_alnum = re.sub(r'[^a-zA-Z0-9]', '', tok_clean)
 
-            filters = [
-                or_(*nome_filters),
-                unaccent_ilike(Product.codigo, q_stripped)
+                t_clauses = [
+                    unaccent_ilike(Product.nome, tok_clean),
+                    unaccent_ilike(func.coalesce(Product.descricao, ''), tok_clean),
+                    unaccent_ilike(func.coalesce(Product.codigo, ''), tok_clean),
+                    unaccent_ilike(func.coalesce(Product.marca, ''), tok_clean),
+                    unaccent_ilike(func.coalesce(Product.fabricante, ''), tok_clean),
+                    unaccent_ilike(func.coalesce(Product.categoria, ''), tok_clean),
+                    func.coalesce(Product.ncm_codigo, '').ilike(f"%{tok_clean}%"),
+                ]
+
+                if tok_alnum and len(tok_alnum) >= 2:
+                    t_clauses.append(u_nome_alnum.ilike(func.unaccent(f"%{tok_alnum}%")))
+                    t_clauses.append(u_cod_alnum.ilike(func.unaccent(f"%{tok_alnum}%")))
+
+                if tok_digits:
+                    if len(tok_digits) >= 2:
+                        t_clauses.append(func.coalesce(Product.ncm_codigo, '').ilike(f"%{tok_digits}%"))
+                        t_clauses.append(func.coalesce(Product.codigo, '').ilike(f"%{tok_digits}%"))
+                        t_clauses.append(func.cast(Product.codigo_service, String).ilike(f"%{tok_digits}%"))
+                        t_clauses.append(
+                            exists().where(
+                                and_(
+                                    ProductInsideStock.product_id == Product.id,
+                                    func.cast(ProductInsideStock.cod_produto_erp, String).ilike(f"%{tok_digits}%")
+                                )
+                            )
+                        )
+                    if tok_digits.isdigit() and len(tok_digits) <= 9:
+                        t_num = int(tok_digits)
+                        t_clauses.append(Product.codigo_service == t_num)
+                        t_clauses.append(
+                            exists().where(
+                                and_(
+                                    ProductInsideStock.product_id == Product.id,
+                                    ProductInsideStock.cod_produto_erp == t_num
+                                )
+                            )
+                        )
+                        t_clauses.append(
+                            exists().where(
+                                and_(
+                                    ProductInsideStock.product_id == Product.correlated_product_id,
+                                    ProductInsideStock.cod_produto_erp == t_num
+                                )
+                            )
+                        )
+                return or_(*t_clauses)
+
+            # Cada token digitado deve estar presente em algum campo do produto (Nome, SKU, Inside ERP, NCM, Marca, Fabricante, Categoria ou Descrição)
+            token_and_filter = and_(*[_build_single_token_filter(t) for t in tokens])
+
+            full_filters = [
+                token_and_filter,
+                unaccent_ilike(Product.nome, q_stripped),
+                unaccent_ilike(Product.codigo, q_stripped),
             ]
-            if is_pure_code and q_clean:
-                filters.append(Product.ncm_codigo.ilike(f"%{q_clean}%"))
-                if q_clean.isdigit():
-                    q_num = int(q_clean)
-                    filters.append(Product.codigo_service == q_num)
-                    filters.append(
-                        exists().where(
-                            and_(
-                                ProductInsideStock.product_id == Product.id,
-                                ProductInsideStock.cod_produto_erp == q_num
-                            )
-                        )
-                    )
-                    filters.append(
-                        exists().where(
-                            and_(
-                                ProductInsideStock.product_id == Product.correlated_product_id,
-                                ProductInsideStock.cod_produto_erp == q_num
-                            )
-                        )
-                    )
-            query = query.filter(or_(*filters))
+            if q_alnum and len(q_alnum) >= 2:
+                full_filters.append(u_nome_alnum.ilike(func.unaccent(f"%{q_alnum}%")))
+                full_filters.append(u_cod_alnum.ilike(func.unaccent(f"%{q_alnum}%")))
+
+            query = query.filter(or_(*full_filters))
 
             # --- PONTUAÇÃO DE RELEVÂNCIA TEXTUAL (CASE WHEN) ---
             relevance_whens = []
 
-            # 1. Código exato / SKU exato (Prioridade máxima)
+            # 1. Código exato / SKU exato / Código Inside ERP exato (Prioridade máxima)
             relevance_whens.append((u_cod.ilike(q_stripped), 1000))
-            if is_pure_code and q_clean and q_clean.isdigit():
+            if q_alnum:
+                relevance_whens.append((u_cod_alnum.ilike(q_alnum), 990))
+            if q_clean and q_clean.isdigit() and len(q_clean) <= 9:
                 q_num = int(q_clean)
-                relevance_whens.append((Product.codigo_service == q_num, 980))
+                relevance_whens.append((Product.codigo_service == q_num, 985))
                 relevance_whens.append((
                     exists().where(
                         and_(
                             ProductInsideStock.product_id == Product.id,
                             ProductInsideStock.cod_produto_erp == q_num
                         )
-                    ), 970
+                    ), 980
                 ))
                 relevance_whens.append((
                     exists().where(
@@ -337,54 +410,47 @@ class ProductService:
                             ProductInsideStock.product_id == Product.correlated_product_id,
                             ProductInsideStock.cod_produto_erp == q_num
                         )
-                    ), 960
+                    ), 975
                 ))
+                relevance_whens.append((u_cod.ilike(f"PRD-{q_clean}"), 970))
+                relevance_whens.append((u_cod.ilike(f"%{q_clean}"), 950))
             relevance_whens.append((u_cod.ilike(f"{q_stripped}%"), 900))
 
             # 2. Usuário digitou intencionalmente com espaço no final (ex: "mini ")
-            # Prioridade absoluta para correspondências com o texto contendo o espaço ("mini rack", "nobreak mini iii", etc.)
             q_escaped = re.escape(q_stripped)
             if has_trailing_space:
-                # Palavra exata seguida de espaço em branco (ex: "MINI SERVER", "NOBREAK MINI III")
                 relevance_whens.append((u_nome.op('~*')(rf'\m{q_escaped}\M\s+'), 850))
-                # Sequência literal digitada com espaço
                 relevance_whens.append((u_nome.ilike(func.unaccent(f"%{q}%")), 820))
-                # Palavra exata mesmo que termine com pontuação (ex: "... MINI/ ...")
                 relevance_whens.append((u_nome.op('~*')(rf'\m{q_escaped}\M'), 800))
-                # Palavra que começa com o termo (ex: "CANALETA MINICANAL")
                 relevance_whens.append((u_nome.op('~*')(rf'\m{q_escaped}'), 600))
             else:
-                # 3. Usuário digitou sem espaço ("mini")
-                # 3.1 Começa com o termo como palavra no início do nome
+                # 3. Usuário digitou sem espaço
                 relevance_whens.append((u_nome.op('~*')(rf'^\s*{q_escaped}\M'), 850))
-                # 3.2 Palavra inteira em qualquer posição (ex: "NOBREAK MINI III", "... MINI/ ...")
                 relevance_whens.append((u_nome.op('~*')(rf'\m{q_escaped}\M'), 800))
-                # 3.3 Começa o nome com o prefixo
                 relevance_whens.append((u_nome.ilike(func.unaccent(f"{q_stripped}%")), 700))
-                # 3.4 Palavra que começa com o termo (ex: "CANALETA MINICANAL")
                 relevance_whens.append((u_nome.op('~*')(rf'\m{q_escaped}'), 600))
 
-            # 4. Multi-token matches (ex: "nobreak 1000")
+            # 4. Multi-token matches (ex: "nobreak 1400 nhs" ou "camera 4mp intelbras")
             if len(tokens) > 1:
-                # Frase contígua
-                relevance_whens.append((u_nome.ilike(func.unaccent(f"%{q_stripped}%")), 550))
-                # Todos os tokens no início de palavras
+                relevance_whens.append((u_nome.ilike(func.unaccent(f"%{q_stripped}%")), 580))
                 token_word_starts = [u_nome.op('~*')(rf'\m{re.escape(t)}') for t in tokens]
-                relevance_whens.append((and_(*token_word_starts), 500))
-                # Todos os tokens presentes em qualquer posição
-                relevance_whens.append((and_(*[u_nome.ilike(func.unaccent(f"%{t}%")) for t in tokens]), 450))
+                relevance_whens.append((and_(*token_word_starts), 540))
+                relevance_whens.append((and_(*[u_nome.ilike(func.unaccent(f"%{t}%")) for t in tokens]), 500))
+                relevance_whens.append((token_and_filter, 450))
 
-            # 5. Quando digitado com espaço no final, mas item começa com o termo ou tem palavra iniciando com ele
             if has_trailing_space:
                 relevance_whens.append((u_nome.ilike(func.unaccent(f"{q_stripped}%")), 500))
                 relevance_whens.append((u_nome.ilike(func.unaccent(f"% {q_stripped}%")), 450))
 
-            # 6. Substring genérica no meio de palavras (ex: "...ALUMINIO...")
-            relevance_whens.append((u_nome.ilike(func.unaccent(f"%{q_stripped}%")), 200))
+            # 6. Substring no nome, marca ou modelo sem pontuação
+            relevance_whens.append((u_nome.ilike(func.unaccent(f"%{q_stripped}%")), 300))
+            if q_alnum and len(q_alnum) >= 2:
+                relevance_whens.append((u_nome_alnum.ilike(func.unaccent(f"%{q_alnum}%")), 250))
+            relevance_whens.append((or_(u_marca.ilike(func.unaccent(f"%{q_stripped}%")), u_fab.ilike(func.unaccent(f"%{q_stripped}%"))), 220))
 
             # 7. NCM parcial
-            if is_pure_code and q_clean:
-                relevance_whens.append((Product.ncm_codigo.ilike(f"%{q_clean}%"), 100))
+            if q_clean:
+                relevance_whens.append((Product.ncm_codigo.ilike(f"%{q_clean}%"), 150))
 
             relevance_score = case(*relevance_whens, else_=0)
         
@@ -541,28 +607,12 @@ def resolve_product_stock_and_cost(
     db: Optional[Session] = None
 ) -> dict:
     """
-    Resolve a posição de estoque e custo ERP para o produto respeitando a regra em cascata:
-    - Equipe Stelseg:
-      1. Se Empresa 02 (Secundário) tem saldo > 0: adota Empresa 02 (saldo e custo).
-      2. Se Empresa 02 tem saldo <= 0 (ou inexistente): fallback automático para Empresa 01 (Novos).
-      3. Se ambas têm saldo <= 0: adota o custo cadastrado (Empresa 02 prioritário, depois Empresa 01), com saldo 0.
-    - Equipe Stelmat:
-      Estritamente Empresa 01 (Novos).
-    - Outras equipes:
-      Prioriza onde houver saldo positivo (> 0) ou custo válido.
+    Resolve a posição de estoque e custo ERP para o produto utilizando exclusivamente
+    o estoque da Empresa 01 (STELMAT - Estoque NOVOS).
     """
-    if not sales_team_name and sales_team_id and db:
-        from src.modules.companies.models import SalesTeam
-        team = db.query(SalesTeam).filter(SalesTeam.id == sales_team_id).first()
-        if team:
-            sales_team_name = team.nome
-
-    team_upper = (sales_team_name or "").upper()
-    is_stelmat = "STELMAT" in team_upper
-
     inside_stocks = list(getattr(product, "inside_stocks", []) or [])
 
-    # Se o produto possui produto correlacionado da outra empresa, busca e agrega as posições
+    # Se o produto possui produto correlacionado, agrega posições da Empresa 01
     corr_product = getattr(product, "correlated_product", None)
     if not corr_product and getattr(product, "correlated_product_id", None) and db:
         corr_product = db.query(Product).filter(Product.id == product.correlated_product_id).first()
@@ -573,65 +623,36 @@ def resolve_product_stock_and_cost(
             if not any(str(getattr(s, "empresa_erp", "")) == str(getattr(cs, "empresa_erp", "")) for s in inside_stocks):
                 inside_stocks.append(cs)
 
-    # Mapeamento por empresa ERP
-    s2 = next((s for s in inside_stocks if str(getattr(s, "empresa_erp", "")) == "2"), None)
-    s1 = next((s for s in inside_stocks if str(getattr(s, "empresa_erp", "")) == "1"), None)
+    # Mapeamento estrito da Empresa 01 (Stelmat - Estoque NOVOS)
+    s1 = next(
+        (
+            s for s in inside_stocks
+            if str(getattr(s, "empresa_erp", "")) == "1"
+            and str(getattr(s, "tipo_estoque", "NOVOS")).upper() in ("NOVOS", "NOVO")
+        ),
+        None
+    )
+    if not s1:
+        s1 = next((s for s in inside_stocks if str(getattr(s, "empresa_erp", "")) == "1"), None)
 
-    s2_saldo = float(getattr(s2, "saldo", 0) or 0) if s2 else 0.0
-    s1_saldo = float(getattr(s1, "saldo", 0) or 0) if s1 else 0.0
+    s1_saldo = float(getattr(s1, "saldo", 0) or 0) if s1 else float(getattr(product, "inside_cached_saldo", 0) or 0)
+    s1_custo = float(getattr(s1, "custo", 0) or 0) if s1 else float(getattr(product, "inside_cached_custo", 0) or 0)
+    if s1_custo <= 0 and getattr(product, "ultimo_preco_compra", None):
+        s1_custo = float(product.ultimo_preco_compra or 0)
 
-    if is_stelmat:
-        if s1:
-            return {
-                "cost": float(s1.custo or 0),
-                "saldo": s1_saldo,
-                "empresa_erp": "1",
-                "tipo_estoque": getattr(s1, "tipo_estoque", "NOVOS"),
-                "is_fallback": False,
-                "is_erp": True
-            }
-    else:
-        # Contexto Stelseg ou Geral
-        # Prioridade 1: Empresa 02 com saldo > 0
-        if s2 and s2_saldo > 0 and getattr(s2, "custo", None) and float(s2.custo) > 0:
-            return {
-                "cost": float(s2.custo),
-                "saldo": s2_saldo,
-                "empresa_erp": "2",
-                "tipo_estoque": getattr(s2, "tipo_estoque", "ESTOQUE SECUNDARIO"),
-                "is_fallback": False,
-                "is_erp": True
-            }
-        # Prioridade 2 (Cascata): Fallback para Empresa 01 se Empresa 02 não tem saldo
-        elif s1 and s1_saldo > 0 and getattr(s1, "custo", None) and float(s1.custo) > 0:
-            return {
-                "cost": float(s1.custo),
-                "saldo": s1_saldo,
-                "empresa_erp": "1",
-                "tipo_estoque": getattr(s1, "tipo_estoque", "NOVOS"),
-                "is_fallback": True,
-                "is_erp": True
-            }
-        # Prioridade 3: Caso zerado nas duas posições (ou Empresa 02 zerada sem estoque em 01),
-        # deve ser indicado como Stelmat Empresa 01 (NOVOS)
-        elif (s1 or s2):
-            chosen_cost = 0.0
-            if s1 and getattr(s1, "custo", None) and float(s1.custo) > 0:
-                chosen_cost = float(s1.custo)
-            elif s2 and getattr(s2, "custo", None) and float(s2.custo) > 0:
-                chosen_cost = float(s2.custo)
-            elif getattr(product, "inside_cached_custo", None) and float(product.inside_cached_custo) > 0:
-                chosen_cost = float(product.inside_cached_custo)
+    is_erp_product = bool(s1 is not None or getattr(product, "codigo_service", None) is not None)
 
-            return {
-                "cost": chosen_cost,
-                "saldo": 0.0,
-                "empresa_erp": "1",  # SEMPRE INDICADO COMO STELMAT EMPRESA 01
-                "tipo_estoque": getattr(s1, "tipo_estoque", "NOVOS") if s1 else "NOVOS",
-                "is_fallback": True,
-                "is_both_zero": True,
-                "is_erp": True
-            }
+    if is_erp_product and getattr(product, "tipo", "EQUIPAMENTO") != "SERVICO":
+        return {
+            "cost": s1_custo,
+            "saldo": s1_saldo,
+            "empresa_erp": "1",
+            "tipo_estoque": getattr(s1, "tipo_estoque", "NOVOS") if s1 else "NOVOS",
+            "data_ultima_entrada": getattr(s1, "data_ultima_entrada", None) or getattr(product, "data_ultima_entrada", None),
+            "is_fallback": False,
+            "is_both_zero": s1_saldo <= 0,
+            "is_erp": True
+        }
 
     # Serviço ERP
     if getattr(product, "codigo_service", None) and getattr(product, "inside_cached_custo", None) and float(product.inside_cached_custo) > 0:
@@ -640,15 +661,17 @@ def resolve_product_stock_and_cost(
             "saldo": 9999.0,
             "empresa_erp": "SERVICO",
             "tipo_estoque": "SERVICO",
+            "data_ultima_entrada": getattr(product, "data_ultima_entrada", None),
             "is_fallback": False,
             "is_erp": True
         }
 
     return {
-        "cost": float(getattr(product, "vlr_referencia_revenda", 0) or getattr(product, "vlr_referencia_uso_consumo", 0) or 0),
+        "cost": float(getattr(product, "vlr_referencia_revenda", 0) or getattr(product, "vlr_referencia_uso_consumo", 0) or getattr(product, "ultimo_preco_compra", 0) or 0),
         "saldo": 0.0,
         "empresa_erp": None,
         "tipo_estoque": None,
+        "data_ultima_entrada": getattr(product, "data_ultima_entrada", None),
         "is_fallback": False,
         "is_erp": False
     }

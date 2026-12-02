@@ -25,7 +25,7 @@ export function ProductSearchModal({ isOpen, onClose, onSelect }: ProductSearchM
     const fetchProducts = async (q: string) => {
         setLoading(true);
         try {
-            const data = await productApi.list({ q });
+            const data = await productApi.list({ q, limit: 150 });
             setProducts(data);
         } catch (error) {
             console.error('Error fetching products:', error);
@@ -73,7 +73,7 @@ export function ProductSearchModal({ isOpen, onClose, onSelect }: ProductSearchM
                             <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-text-muted w-5 h-5" />
                             <input
                                 type="text"
-                                placeholder="Digite o nome, código ou NCM do produto..."
+                                placeholder="Digite o nome, código Inside ERP (ex: 7431, 10122), SKU (PRD-...) ou NCM..."
                                 value={searchQuery}
                                 onChange={(e) => setSearchQuery(e.target.value)}
                                 className="w-full pl-12 pr-4 py-3 rounded-xl border border-border-subtle bg-surface focus:border-brand-primary outline-none transition-all text-sm shadow-sm"
@@ -95,40 +95,59 @@ export function ProductSearchModal({ isOpen, onClose, onSelect }: ProductSearchM
                             </div>
                         ) : (
                             <div className="space-y-2">
-                                {products.map((product) => (
-                                    <div
-                                        key={product.id}
-                                        onClick={() => {
-                                            onSelect(product);
-                                            onClose();
-                                        }}
-                                        className="flex items-center justify-between p-4 rounded-xl border border-border-subtle bg-surface hover:border-brand-primary/50 hover:shadow-md transition-all cursor-pointer group"
-                                    >
-                                        <div className="flex items-center gap-4">
-                                            <div className="w-12 h-12 rounded-lg bg-bg-deep border border-border-subtle flex items-center justify-center flex-shrink-0 group-hover:bg-brand-primary/5 transition-colors">
-                                                <Package className="w-6 h-6 text-text-muted group-hover:text-brand-primary transition-colors" />
-                                            </div>
-                                            <div>
-                                                <div className="flex items-center gap-2 mb-1">
-                                                    <span className="text-xs font-bold text-text-muted bg-bg-deep px-2 py-0.5 rounded uppercase tracking-wider">
-                                                        {product.codigo || 'SEM CÓDIGO'}
-                                                    </span>
-                                                    {product.ncm_codigo && (
-                                                        <span className="text-xs font-bold text-text-muted bg-bg-deep px-2 py-0.5 rounded uppercase tracking-wider">
-                                                            NCM: {product.ncm_codigo}
-                                                        </span>
-                                                    )}
+                                {products.map((product) => {
+                                    const st1 = product.inside_stocks?.find((s: any) => String(s.empresa_erp) === '1');
+                                    const erpCode = product.codigo_service || st1?.cod_produto_erp;
+                                    const saldoErp = st1 ? Number(st1.saldo || 0) : Number(product.inside_cached_saldo || 0);
+                                    return (
+                                        <div
+                                            key={product.id}
+                                            onClick={() => {
+                                                onSelect(product);
+                                                onClose();
+                                            }}
+                                            className="flex items-center justify-between p-4 rounded-xl border border-border-subtle bg-surface hover:border-brand-primary/50 hover:shadow-md transition-all cursor-pointer group gap-4"
+                                        >
+                                            <div className="flex items-center gap-4 min-w-0">
+                                                <div className="w-12 h-12 rounded-lg bg-bg-deep border border-border-subtle flex items-center justify-center flex-shrink-0 group-hover:bg-brand-primary/5 transition-colors">
+                                                    <Package className="w-6 h-6 text-text-muted group-hover:text-brand-primary transition-colors" />
                                                 </div>
-                                                <h3 className="text-sm font-bold text-text-primary group-hover:text-brand-primary transition-colors">
-                                                    {product.nome}
-                                                </h3>
+                                                <div className="min-w-0">
+                                                    <div className="flex flex-wrap items-center gap-2 mb-1">
+                                                        <span className="text-xs font-bold text-text-muted bg-bg-deep px-2 py-0.5 rounded uppercase tracking-wider">
+                                                            {product.codigo || 'SEM CÓDIGO'}
+                                                        </span>
+                                                        {erpCode && (
+                                                            <span className="text-xs font-mono font-bold text-cyan-700 dark:text-cyan-300 bg-cyan-500/10 border border-cyan-500/20 px-2 py-0.5 rounded">
+                                                                ERP #{erpCode}
+                                                            </span>
+                                                        )}
+                                                        {product.ncm_codigo && (
+                                                            <span className="text-xs font-bold text-text-muted bg-bg-deep px-2 py-0.5 rounded uppercase tracking-wider">
+                                                                NCM: {product.ncm_codigo}
+                                                            </span>
+                                                        )}
+                                                        {erpCode && (
+                                                            <span className={`text-[11px] font-semibold px-2 py-0.5 rounded ${
+                                                                saldoErp > 0
+                                                                    ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                                                    : 'bg-bg-deep text-text-muted'
+                                                            }`}>
+                                                                Saldo ERP: {saldoErp} {product.unidade || 'UN'}
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                    <h3 className="text-sm font-bold text-text-primary group-hover:text-brand-primary transition-colors truncate">
+                                                        {product.nome}
+                                                    </h3>
+                                                </div>
+                                            </div>
+                                            <div className="text-brand-primary font-bold text-sm bg-brand-primary/10 px-4 py-2 rounded-lg group-hover:bg-brand-primary group-hover:text-white transition-colors shrink-0">
+                                                Selecionar
                                             </div>
                                         </div>
-                                        <div className="text-brand-primary font-bold text-sm bg-brand-primary/10 px-4 py-2 rounded-lg group-hover:bg-brand-primary group-hover:text-white transition-colors">
-                                            Selecionar
-                                        </div>
-                                    </div>
-                                ))}
+                                    );
+                                })}
                             </div>
                         )}
                     </div>

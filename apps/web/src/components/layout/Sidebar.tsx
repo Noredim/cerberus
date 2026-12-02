@@ -32,6 +32,7 @@ const Sidebar: React.FC<SidebarProps> = ({ isOpen, toggle }) => {
     const isEngenhariaPreco = user?.roles?.includes('ENGENHARIA_PRECO') && !user?.roles?.includes('ADMIN');
     const isFiscal = user?.roles?.includes('FISCAL') && !user?.roles?.includes('ADMIN');
     const isMarketing = user?.roles?.includes('MARKETING') && !user?.roles?.includes('ADMIN');
+    const isAnalistaCadastro = Boolean(user?.is_analista_cadastro);
 
     const [expandedMenus, setExpandedMenus] = useState<Record<string, boolean>>(() => {
         const initial: Record<string, boolean> = {};
@@ -92,6 +93,7 @@ const Sidebar: React.FC<SidebarProps> = ({ isOpen, toggle }) => {
                 { label: 'Orçamento de compra', path: '/orcamentos-compras' },
                 { label: 'Oportunidades', path: '/orcamentos-vendas' },
                 { label: 'Vendas Express', path: '/comercial/vendas-express' },
+                ...(isAnalistaCadastro ? [{ label: 'Análise de Cliente', path: '/comercial/analise-clientes' }] : []),
                 { label: 'Propostas de Venda', path: '/comercial/propostas' },
                 { label: 'Licitações', path: '/comercial/licitacoes' },
                 { label: 'Comparativos de soluções', path: '/comercial/comparativos' },
@@ -153,6 +155,7 @@ const Sidebar: React.FC<SidebarProps> = ({ isOpen, toggle }) => {
                                     'Orçamento de compra', 
                                     'Oportunidades', 
                                     'Vendas Express',
+                                    'Análise de Cliente',
                                     'Propostas de Venda',
                                     'Comparativos de soluções',
                                     'Licitações'
@@ -178,6 +181,14 @@ const Sidebar: React.FC<SidebarProps> = ({ isOpen, toggle }) => {
                             )
                         };
                     }
+                    if (item.label === 'Comercial' && isAnalistaCadastro) {
+                        return {
+                            ...item,
+                            subItems: item.subItems?.filter(sub =>
+                                ['Análise de Cliente'].includes(sub.label)
+                            )
+                        };
+                    }
                     if (item.label === 'Fiscal') {
                         return {
                             ...item,
@@ -192,10 +203,20 @@ const Sidebar: React.FC<SidebarProps> = ({ isOpen, toggle }) => {
         }
         if (isMarketing) {
             return rawMenuItems
-                .filter(item => item.label === 'Marketing');
+                .map(item => {
+                    if (item.label === 'Marketing') return item;
+                    if (item.label === 'Comercial' && isAnalistaCadastro) {
+                        return {
+                            ...item,
+                            subItems: item.subItems?.filter(sub => ['Análise de Cliente'].includes(sub.label))
+                        };
+                    }
+                    return null;
+                })
+                .filter((item): item is NonNullable<typeof item> => item !== null && (!item.subItems || item.subItems.length > 0));
         }
         return rawMenuItems;
-    }, [isEngenhariaPreco, isFiscal, isMarketing]);
+    }, [isEngenhariaPreco, isFiscal, isMarketing, isAnalistaCadastro]);
 
     return (
         <motion.aside
