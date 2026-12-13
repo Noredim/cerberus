@@ -29,6 +29,7 @@ import { CommercialPoliciesTab } from './components/CommercialPoliciesTab';
 import { SalesTeamsTab } from './components/SalesTeamsTab';
 import { CompanyDocumentsTab } from './components/CompanyDocumentsTab';
 import { InsideIntegrationTab } from './components/InsideIntegrationTab';
+import { WarsLabIntegrationTab } from './components/WarsLabIntegrationTab';
 
 interface State {
     id: string;
@@ -128,6 +129,7 @@ const EmpresaForm: React.FC = () => {
         { id: 'sales_teams', label: 'Equipes de Venda', icon: Users },
         { id: 'documents', label: 'Documentos', icon: FileText },
         { id: 'inside_integration', label: 'Integração Inside ERP', icon: Server },
+        { id: 'wars_lab_integration', label: 'Wars Lab Projetos', icon: Server },
         { id: 'qsa', label: 'Quadro de Sócios', icon: Building2 },
     ];
 
@@ -1422,6 +1424,18 @@ const EmpresaForm: React.FC = () => {
                                         className="space-y-6"
                                     >
                                         <InsideIntegrationTab companyId={id!} isReadOnly={isReadOnly} />
+                                    </motion.div>
+                                )}
+
+                                {activeTab === 'wars_lab_integration' && (
+                                    <motion.div
+                                        key="wars_lab_integration"
+                                        initial={{ opacity: 0, x: 10 }}
+                                        animate={{ opacity: 1, x: 0 }}
+                                        exit={{ opacity: 0, x: -10 }}
+                                        className="space-y-6"
+                                    >
+                                        <WarsLabIntegrationTab companyId={id!} isReadOnly={isReadOnly} />
                                     </motion.div>
                                 )}
                             </AnimatePresence>

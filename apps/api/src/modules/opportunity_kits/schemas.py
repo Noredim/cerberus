@@ -99,6 +99,7 @@ class OpportunityKitBase(BaseModel):
     descricao_kit: Optional[str] = None
     codigo_service: Optional[int] = None
     ativo: bool = True
+    is_express_exclusive: bool = False
     quantidade_kits: int = Field(default=1)
     tipo_contrato: str
     tipo_precificacao: Optional[str] = Field(default="DINAMICO_CUSTO")

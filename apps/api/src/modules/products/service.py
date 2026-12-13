@@ -131,7 +131,8 @@ class ProductService:
         licitacao_id: Optional[str] = None,
         sales_team_id: Optional[Any] = None,
         empresa_erp: Optional[str] = None,
-        only_erp_correlated: Optional[bool] = None
+        only_erp_correlated: Optional[bool] = None,
+        only_available: Optional[bool] = None,
     ) -> List[Product]:
         query = self.db.query(Product).filter(Product.tenant_id == tenant_id)
         
@@ -254,6 +255,60 @@ class ProductService:
                 has_custom_erp_order = (has_stock_pos, has_cost_pos)
             else:
                 query = query.filter(~has_any_erp)
+
+        if only_available:
+            from datetime import datetime, timezone, timedelta
+            from src.modules.purchase_budgets.models import PurchaseBudget, PurchaseBudgetItem
+
+            emp_filter = str(empresa_erp).strip() if empresa_erp else "1"
+            now_utc = datetime.now(timezone.utc)
+            today_date = now_utc.date()
+            cutoff_30d = now_utc - timedelta(days=30)
+
+            has_stock_available = exists().where(
+                and_(
+                    or_(
+                        ProductInsideStock.product_id == Product.id,
+                        ProductInsideStock.product_id == Product.correlated_product_id,
+                    ),
+                    ProductInsideStock.empresa_erp == emp_filter,
+                    ProductInsideStock.saldo > 0,
+                )
+            )
+            has_valid_quote = exists().where(
+                and_(
+                    PurchaseBudgetItem.product_id == Product.id,
+                    PurchaseBudgetItem.budget_id == PurchaseBudget.id,
+                    PurchaseBudget.tenant_id == tenant_id,
+                    or_(
+                        and_(
+                            PurchaseBudget.validade.isnot(None),
+                            PurchaseBudget.validade >= today_date,
+                        ),
+                        and_(
+                            PurchaseBudget.validade.is_(None),
+                            PurchaseBudget.data_vencimento_inicial.isnot(None),
+                            or_(
+                                PurchaseBudget.data_orcamento.is_(None),
+                                PurchaseBudget.data_vencimento_inicial >= PurchaseBudget.data_orcamento,
+                            ),
+                            PurchaseBudget.data_vencimento_inicial >= now_utc,
+                        ),
+                        and_(
+                            PurchaseBudget.validade.is_(None),
+                            or_(
+                                PurchaseBudget.data_vencimento_inicial.is_(None),
+                                and_(
+                                    PurchaseBudget.data_orcamento.isnot(None),
+                                    PurchaseBudget.data_vencimento_inicial < PurchaseBudget.data_orcamento,
+                                ),
+                            ),
+                            func.coalesce(PurchaseBudget.data_orcamento, PurchaseBudget.created_at) >= cutoff_30d,
+                        ),
+                    ),
+                )
+            )
+            query = query.filter(or_(has_stock_available, has_valid_quote))
 
         # Regra de Equipe Comercial com utiliza_apenas_itens_erp
         # - Quando utiliza_apenas_itens_erp == True: traz todos os itens do estoque da Empresa 01 (Stelmat Novos), inclusive os zerados.

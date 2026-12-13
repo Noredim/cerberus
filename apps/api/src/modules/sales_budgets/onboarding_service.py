@@ -10,6 +10,7 @@ from uuid import UUID
 
 from fastapi import HTTPException, UploadFile
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy import func
 
 from src.modules.sales_budgets.models import SalesBudget, SalesBudgetHistory, CustomerOnboardingLink
@@ -315,6 +316,7 @@ def _enrich_internal_attachments(link: CustomerOnboardingLink) -> List[Dict[str,
             continue
         att_id = att.get("id")
         secure_url = f"/sales-budgets/onboarding-attachments/{link.id}/{att_id}" if att_id else att.get("file_url")
+        is_analyst = att.get("source") == "ANALYST" or str(att.get("doc_key") or "").startswith("analista_")
         enriched.append(
             {
                 "id": att_id,
@@ -324,6 +326,8 @@ def _enrich_internal_attachments(link: CustomerOnboardingLink) -> List[Dict[str,
                 "file_size": att.get("file_size"),
                 "uploaded_at": att.get("uploaded_at"),
                 "file_url": secure_url,
+                "source": "ANALYST" if is_analyst else "CLIENT",
+                "uploaded_by": att.get("uploaded_by") or ("Analista" if is_analyst else "Ficha do Cliente"),
             }
         )
     return enriched
@@ -697,6 +701,88 @@ async def upload_public_onboarding_attachment(
     db.refresh(link)
 
     return _sanitize_public_attachments([new_attachment])[0]
+
+
+async def upload_analyst_onboarding_attachment(
+    db: Session,
+    tenant_id: str,
+    budget_id: UUID,
+    current_user: User,
+    doc_label: str,
+    file: UploadFile,
+) -> Dict[str, Any]:
+    ensure_analista_cadastro(current_user)
+
+    clean_label = (doc_label or "").strip()[:150]
+    if len(clean_label) < 2:
+        raise HTTPException(status_code=400, detail="Informe o nome do documento (mínimo 2 caracteres).")
+
+    budget = db.query(SalesBudget).filter(
+        SalesBudget.id == budget_id,
+        SalesBudget.tenant_id == tenant_id,
+    ).first()
+    if not budget:
+        raise HTTPException(status_code=404, detail="Venda Express não encontrada.")
+
+    link = db.query(CustomerOnboardingLink).filter(
+        CustomerOnboardingLink.sales_budget_id == budget.id
+    ).order_by(CustomerOnboardingLink.created_at.desc()).first()
+    if not link:
+        raise HTTPException(status_code=404, detail="Link de Ficha Cadastral não encontrado para esta venda.")
+
+    allowed_exts = {".png", ".jpg", ".jpeg", ".docx", ".xlsx", ".pdf"}
+    orig_name = os.path.basename(file.filename or "documento")
+    _, ext = os.path.splitext(orig_name.lower())
+    if ext not in allowed_exts:
+        raise HTTPException(
+            status_code=400,
+            detail="Formato de arquivo não permitido. Envie PNG, JPG, DOCX, XLSX ou PDF.",
+        )
+
+    content = await file.read()
+    max_bytes = 15 * 1024 * 1024  # 15 MB
+    if len(content) > max_bytes:
+        raise HTTPException(status_code=400, detail="O arquivo excede o tamanho máximo de 15 MB.")
+
+    target_dir = os.path.join(PRIVATE_UPLOADS_ROOT, "ficha_cadastral", str(link.sales_budget_id))
+    os.makedirs(target_dir, exist_ok=True)
+
+    att_id = uuid.uuid4().hex
+    unique_filename = f"analista_{att_id[:10]}{ext}"
+    full_path = os.path.join(target_dir, unique_filename)
+
+    with open(full_path, "wb") as f:
+        f.write(content)
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    secure_api_url = f"/sales-budgets/onboarding-attachments/{link.id}/{att_id}"
+
+    current_attachments = list(link.attachments or [])
+    new_attachment = {
+        "id": att_id,
+        "doc_key": f"analista_{att_id[:8]}",
+        "doc_label": clean_label,
+        "file_name": orig_name,
+        "file_url": secure_api_url,
+        "storage_relpath": os.path.join("ficha_cadastral", str(link.sales_budget_id), unique_filename),
+        "file_size": len(content),
+        "uploaded_at": now_iso,
+        "uploaded_by": getattr(current_user, "name", None) or getattr(current_user, "email", None),
+        "source": "ANALYST",
+    }
+    current_attachments.append(new_attachment)
+    link.attachments = current_attachments
+    flag_modified(link, "attachments")
+    db.add(link)
+    db.commit()
+    db.refresh(link)
+
+    enriched = _enrich_internal_attachments(link)
+    created_enriched = next((a for a in enriched if a.get("id") == att_id), enriched[-1] if enriched else {})
+    return {
+        "attachment": created_enriched,
+        "attachments": enriched,
+    }
 
 
 def get_authenticated_onboarding_attachment_file(
@@ -1342,14 +1428,17 @@ def reject_onboarding_ficha(
     if not budget:
         raise HTTPException(status_code=404, detail="Venda Express não encontrada.")
 
-    if budget.status == "ENVIADO_ERP":
-        raise HTTPException(status_code=400, detail="Esta venda já foi enviada ao ERP e não pode ter a ficha recusada.")
+    if budget.status in ("GANHO", "ENVIADO_ERP"):
+        raise HTTPException(status_code=400, detail="Esta ficha cadastral já foi confirmada/aprovada e não pode mais ser rejeitada.")
 
     link = db.query(CustomerOnboardingLink).filter(
         CustomerOnboardingLink.sales_budget_id == budget.id
     ).order_by(CustomerOnboardingLink.created_at.desc()).first()
     if not link:
         raise HTTPException(status_code=404, detail="Link de Ficha Cadastral não encontrado para esta venda.")
+
+    if link.status == "APROVADO":
+        raise HTTPException(status_code=400, detail="Esta ficha cadastral já foi aprovada e não pode mais ser rejeitada.")
 
     now = datetime.now(timezone.utc)
     old_status = budget.status

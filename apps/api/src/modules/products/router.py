@@ -38,6 +38,7 @@ def list_products(
     sales_team_id: Optional[UUID] = Query(None),
     empresa_erp: Optional[str] = Query(None),
     only_erp_correlated: Optional[bool] = Query(None),
+    only_available: Optional[bool] = Query(None),
     skip: int = Query(0),
     limit: int = Query(1000, ge=1, le=5000),
     db: Session = Depends(get_db),
@@ -56,7 +57,8 @@ def list_products(
         licitacao_id=licitacao_id,
         sales_team_id=sales_team_id,
         empresa_erp=empresa_erp,
-        only_erp_correlated=only_erp_correlated
+        only_erp_correlated=only_erp_correlated,
+        only_available=only_available,
     )
 
 @router.get("/mva-preview", response_model=MvaLookupResult)

@@ -19,6 +19,9 @@ import {
   ArrowUpRight,
   Copy,
   Check,
+  UploadCloud,
+  Plus,
+  Trash2,
 } from 'lucide-react';
 import { api, resolveMediaUrl } from '../../services/api';
 import { useAuth } from '../../contexts/AuthContext';
@@ -42,6 +45,8 @@ interface OnboardingAttachment {
   file_url: string;
   file_size?: number;
   uploaded_at?: string;
+  source?: 'CLIENT' | 'ANALYST' | string;
+  uploaded_by?: string | null;
 }
 
 interface OnboardingReviewItem {
@@ -172,6 +177,14 @@ export const CustomerOnboardingAnalysisList: React.FC = () => {
   const [rejectError, setRejectError] = useState('');
   const [rejecting, setRejecting] = useState(false);
 
+  // Analyst Multi-Document Upload State
+  const [pendingUploads, setPendingUploads] = useState<Array<{ id: string; docLabel: string; file: File | null }>>([
+    { id: 'doc-1', docLabel: '', file: null },
+  ]);
+  const [uploadingDocs, setUploadingDocs] = useState(false);
+  const [uploadDocsError, setUploadDocsError] = useState('');
+  const [uploadDocsSuccess, setUploadDocsSuccess] = useState('');
+
   const isAnalista = Boolean(user?.is_analista_cadastro);
 
   const fetchReviews = async (checkBounces = false) => {
@@ -237,9 +250,104 @@ export const CustomerOnboardingAnalysisList: React.FC = () => {
 
   const handleCloseDetail = () => {
     setSelectedItem(null);
+    setPendingUploads([{ id: `doc-${Date.now()}`, docLabel: '', file: null }]);
+    setUploadDocsError('');
+    setUploadDocsSuccess('');
     if (searchParams.has('budgetId')) {
       searchParams.delete('budgetId');
       setSearchParams(searchParams, { replace: true });
+    }
+  };
+
+  const ALLOWED_ANALYST_EXTS = ['.png', '.jpg', '.jpeg', '.docx', '.xlsx', '.pdf'];
+
+  const handleOpenAttachment = async (att: OnboardingAttachment) => {
+    const rawUrl = att.file_url || '';
+    if (rawUrl.startsWith('/sales-budgets/onboarding-attachments/')) {
+      try {
+        const res = await api.get(rawUrl, { responseType: 'blob' });
+        const blobUrl = URL.createObjectURL(res.data);
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        const lowerName = (att.file_name || '').toLowerCase();
+        if (lowerName.endsWith('.docx') || lowerName.endsWith('.xlsx')) {
+          a.download = att.file_name || 'documento';
+        } else {
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+        }
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+      } catch (err: any) {
+        alert(err?.response?.data?.detail || 'Não foi possível abrir o documento anexado.');
+      }
+    } else if (rawUrl) {
+      window.open(resolveMediaUrl(rawUrl), '_blank', 'noopener,noreferrer');
+    }
+  };
+
+  const handleUploadPendingDocs = async () => {
+    if (!selectedItem) return;
+    setUploadDocsError('');
+    setUploadDocsSuccess('');
+
+    const filled = pendingUploads.filter((r) => r.docLabel.trim() || r.file);
+    if (filled.length === 0) {
+      setUploadDocsError('Adicione ao menos um documento com nome e arquivo para enviar.');
+      return;
+    }
+
+    for (let i = 0; i < filled.length; i++) {
+      const row = filled[i];
+      if (!row.docLabel.trim() || row.docLabel.trim().length < 2) {
+        setUploadDocsError(`Informe o nome do documento na linha ${i + 1}.`);
+        return;
+      }
+      if (!row.file) {
+        setUploadDocsError(`Selecione o arquivo para "${row.docLabel.trim()}".`);
+        return;
+      }
+      const lowerName = row.file.name.toLowerCase();
+      if (!ALLOWED_ANALYST_EXTS.some((ext) => lowerName.endsWith(ext))) {
+        setUploadDocsError(`Formato inválido em "${row.file.name}". Aceitos: PNG, JPG, DOCX, XLSX e PDF.`);
+        return;
+      }
+    }
+
+    setUploadingDocs(true);
+    try {
+      let latestAttachments = selectedItem.onboarding_link.attachments || [];
+      for (const row of filled) {
+        const fd = new FormData();
+        fd.append('doc_label', row.docLabel.trim());
+        fd.append('file', row.file!);
+        const res = await api.post(
+          `/sales-budgets/express/${selectedItem.budget_id}/onboarding-attachments`,
+          fd,
+          { headers: { 'Content-Type': 'multipart/form-data' } }
+        );
+        if (Array.isArray(res.data?.attachments)) {
+          latestAttachments = res.data.attachments;
+        }
+      }
+
+      setSelectedItem((prev) =>
+        prev
+          ? {
+              ...prev,
+              onboarding_link: { ...prev.onboarding_link, attachments: latestAttachments },
+            }
+          : prev
+      );
+      setPendingUploads([{ id: `doc-${Date.now()}`, docLabel: '', file: null }]);
+      setUploadDocsSuccess(`${filled.length} documento(s) anexado(s) com sucesso!`);
+      await fetchReviews(true);
+    } catch (err: any) {
+      setUploadDocsError(err?.response?.data?.detail || 'Erro ao enviar documento(s).');
+    } finally {
+      setUploadingDocs(false);
     }
   };
 
@@ -700,34 +808,169 @@ export const CustomerOnboardingAnalysisList: React.FC = () => {
               </div>
             )}
 
-            {/* Documentos Anexados em Destaque */}
-            <div className="p-4 rounded-xl border border-border-subtle bg-bg-surface space-y-2.5">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-text-muted flex items-center gap-1.5">
-                <FileText className="w-4 h-4 text-teal-600" />
-                Documentos Anexados pelo Cliente ({selectedItem.onboarding_link.attachments?.length || 0})
-              </h3>
+            {/* Documentos Anexados em Destaque + Upload pelo Analista */}
+            <div className="p-4 rounded-xl border border-border-subtle bg-bg-surface space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-text-muted flex items-center gap-1.5">
+                  <FileText className="w-4 h-4 text-teal-600" />
+                  Documentos Anexados ({selectedItem.onboarding_link.attachments?.length || 0})
+                </h3>
+                <span className="text-[11px] text-text-muted">
+                  Aceitos: PNG, JPG, DOCX, XLSX, PDF (máx. 15 MB)
+                </span>
+              </div>
+
               {(selectedItem.onboarding_link.attachments || []).length === 0 ? (
                 <p className="text-xs text-text-muted italic">Nenhum documento anexado até o momento.</p>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                  {selectedItem.onboarding_link.attachments.map((att) => (
-                    <a
-                      key={att.id}
-                      href={resolveMediaUrl(att.file_url)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="p-3 rounded-xl border border-border-subtle bg-bg-card hover:border-teal-500/50 flex items-center gap-3 text-xs transition-colors"
-                    >
-                      <FileText className="w-4 h-4 text-teal-600 shrink-0" />
-                      <div className="min-w-0 flex-1">
-                        <p className="font-bold text-text-primary truncate">{att.doc_label}</p>
-                        <p className="text-text-muted truncate">{att.file_name}</p>
-                      </div>
-                      <ExternalLink className="w-4 h-4 text-text-muted shrink-0" />
-                    </a>
-                  ))}
+                  {selectedItem.onboarding_link.attachments.map((att) => {
+                    const isAnalystDoc =
+                      att.source === 'ANALYST' || String(att.doc_key || '').startsWith('analista_');
+                    const uploaderLabel = isAnalystDoc
+                      ? att.uploaded_by || 'Analista'
+                      : att.uploaded_by && att.uploaded_by !== 'Ficha do Cliente'
+                        ? att.uploaded_by
+                        : selectedItem.cliente_nome || 'Cliente';
+
+                    return (
+                      <button
+                        key={att.id}
+                        type="button"
+                        onClick={() => handleOpenAttachment(att)}
+                        className="text-left p-3 rounded-xl border border-border-subtle bg-bg-card hover:border-teal-500/50 flex items-center gap-3 text-xs transition-colors"
+                      >
+                        <FileText
+                          className={`w-4 h-4 shrink-0 ${
+                            isAnalystDoc ? 'text-sky-600' : 'text-teal-600'
+                          }`}
+                        />
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="font-bold text-text-primary truncate">{att.doc_label}</p>
+                            <span
+                              className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold max-w-full truncate ${
+                                isAnalystDoc
+                                  ? 'bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-500/20'
+                                  : 'bg-teal-500/10 text-teal-700 dark:text-teal-300 border border-teal-500/20'
+                              }`}
+                              title={
+                                isAnalystDoc
+                                  ? `Anexado na Análise por ${uploaderLabel}`
+                                  : `Enviado pela Ficha do Cliente (${uploaderLabel})`
+                              }
+                            >
+                              {isAnalystDoc ? `Análise • ${uploaderLabel}` : `Cliente • ${uploaderLabel}`}
+                            </span>
+                          </div>
+                          <p className="text-text-muted truncate">{att.file_name}</p>
+                        </div>
+                        <ExternalLink className="w-4 h-4 text-text-muted shrink-0" />
+                      </button>
+                    );
+                  })}
                 </div>
               )}
+
+              {/* Área de Upload de Novos Documentos pelo Analista */}
+              <div className="pt-3 border-t border-border-subtle space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-text-primary flex items-center gap-1.5">
+                    <UploadCloud className="w-4 h-4 text-brand-primary" />
+                    Anexar Novo(s) Documento(s) na Análise
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPendingUploads((prev) => [
+                        ...prev,
+                        { id: `doc-${Date.now()}-${prev.length}`, docLabel: '', file: null },
+                      ])
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold border border-border-subtle bg-bg-card hover:bg-bg-subtle text-brand-primary transition-colors"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Adicionar outro documento
+                  </button>
+                </div>
+
+                {uploadDocsError && (
+                  <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/20 text-rose-600 text-xs font-medium">
+                    {uploadDocsError}
+                  </div>
+                )}
+                {uploadDocsSuccess && (
+                  <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-700 text-xs font-medium">
+                    {uploadDocsSuccess}
+                  </div>
+                )}
+
+                <div className="space-y-2">
+                  {pendingUploads.map((row, idx) => (
+                    <div
+                      key={row.id}
+                      className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center p-2.5 rounded-lg border border-border-subtle bg-bg-card"
+                    >
+                      <div className="sm:col-span-5">
+                        <input
+                          type="text"
+                          value={row.docLabel}
+                          onChange={(e) =>
+                            setPendingUploads((prev) =>
+                              prev.map((r) => (r.id === row.id ? { ...r, docLabel: e.target.value } : r))
+                            )
+                          }
+                          placeholder={`Nome do documento ${idx + 1} (ex.: Contrato Social)`}
+                          className="w-full px-3 py-1.5 text-xs rounded-lg border border-border-subtle bg-bg-surface text-text-primary outline-none focus:border-brand-primary"
+                        />
+                      </div>
+                      <div className="sm:col-span-6">
+                        <input
+                          type="file"
+                          accept=".png,.jpg,.jpeg,.docx,.xlsx,.pdf"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0] || null;
+                            setPendingUploads((prev) =>
+                              prev.map((r) => (r.id === row.id ? { ...r, file: f } : r))
+                            );
+                          }}
+                          className="w-full text-xs text-text-muted file:mr-2 file:py-1 file:px-2.5 file:rounded-md file:border file:border-border-subtle file:text-xs file:font-semibold file:bg-bg-surface file:text-text-primary hover:file:bg-bg-subtle"
+                        />
+                      </div>
+                      <div className="sm:col-span-1 flex justify-end">
+                        {pendingUploads.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPendingUploads((prev) => prev.filter((r) => r.id !== row.id))
+                            }
+                            className="p-1.5 rounded-md text-rose-600 hover:bg-rose-500/10"
+                            title="Remover linha"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex justify-end">
+                  <Button
+                    type="button"
+                    disabled={uploadingDocs}
+                    onClick={handleUploadPendingDocs}
+                    className="text-xs font-bold flex items-center gap-1.5"
+                  >
+                    {uploadingDocs ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <UploadCloud className="w-4 h-4" />
+                    )}
+                    {uploadingDocs ? 'Enviando...' : 'Enviar Documento(s)'}
+                  </Button>
+                </div>
+              </div>
             </div>
 
             {/* Dados Preenchidos na Ficha */}
@@ -758,7 +1001,10 @@ export const CustomerOnboardingAnalysisList: React.FC = () => {
                 Fechar
               </Button>
 
-              {selectedItem.budget_status !== 'ENVIADO_ERP' && Boolean(selectedItem.onboarding_link.submitted_data) && (
+              {selectedItem.budget_status !== 'ENVIADO_ERP' &&
+                selectedItem.budget_status !== 'GANHO' &&
+                selectedItem.onboarding_link.status !== 'APROVADO' &&
+                Boolean(selectedItem.onboarding_link.submitted_data) && (
                 <div className="flex flex-wrap items-center gap-2.5">
                   <Button
                     type="button"
@@ -773,19 +1019,17 @@ export const CustomerOnboardingAnalysisList: React.FC = () => {
                     Recusar / Solicitar Correção
                   </Button>
 
-                  {selectedItem.onboarding_link.status !== 'APROVADO' && (
-                    <Button
-                      type="button"
-                      onClick={() => {
-                        setApproveNotes('');
-                        setIsApproveModalOpen(true);
-                      }}
-                      className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5"
-                    >
-                      <CheckCircle2 className="w-4 h-4" />
-                      Confirmar e Aprovar Cadastro
-                    </Button>
-                  )}
+                  <Button
+                    type="button"
+                    onClick={() => {
+                      setApproveNotes('');
+                      setIsApproveModalOpen(true);
+                    }}
+                    className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    Confirmar e Aprovar Cadastro
+                  </Button>
                 </div>
               )}
             </div>

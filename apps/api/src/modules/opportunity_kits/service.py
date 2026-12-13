@@ -1435,7 +1435,8 @@ class OpportunityKitService:
             OpportunityKit.company_id == company_id,
             OpportunityKit.sales_budget_id == None,
             OpportunityKit.sales_proposal_id == None,
-            OpportunityKit.licitacao_id == None
+            OpportunityKit.licitacao_id == None,
+            OpportunityKit.is_express_exclusive == False,
         )
         if tipo_contrato:
             query = query.filter(OpportunityKit.tipo_contrato == tipo_contrato)
@@ -1722,6 +1723,7 @@ class OpportunityKitService:
             sales_budget_id=data.sales_budget_id,
             licitacao_id=data.licitacao_id,
             licitacao_item_id=data.licitacao_item_id,
+            is_express_exclusive=bool(getattr(data, "is_express_exclusive", False) or data.sales_budget_id is not None),
             nome_kit=data.nome_kit,
             descricao_kit=data.descricao_kit,
             quantidade_kits=qty_kits,
@@ -1775,7 +1777,7 @@ class OpportunityKitService:
 
         # Handle Sales Teams associations
         sales_team_ids = []
-        if data.sales_budget_id is not None:
+        if data.sales_budget_id is not None or getattr(data, "is_express_exclusive", False):
             sales_team_ids = []
         else:
             from src.modules.companies.models import SalesTeamMember, SalesTeam
@@ -1926,6 +1928,7 @@ class OpportunityKitService:
             descricao_kit=source_kit.descricao_kit,
             codigo_service=getattr(source_kit, "codigo_service", None),
             ativo=getattr(source_kit, "ativo", True),
+            is_express_exclusive=bool(sales_budget_id is not None or getattr(source_kit, "is_express_exclusive", False)),
             quantidade_kits=source_kit.quantidade_kits,
             tipo_contrato=source_kit.tipo_contrato,
             tipo_precificacao=getattr(source_kit, "tipo_precificacao", "DINAMICO_CUSTO") or "DINAMICO_CUSTO",
@@ -2320,7 +2323,8 @@ class OpportunityKitService:
             OpportunityKit.company_id == company_id,
             OpportunityKit.sales_budget_id.is_(None),
             OpportunityKit.sales_proposal_id.is_(None),
-            OpportunityKit.licitacao_id.is_(None)
+            OpportunityKit.licitacao_id.is_(None),
+            OpportunityKit.is_express_exclusive.is_(False),
         ).order_by(OpportunityKit.nome_kit.asc()).all()
 
         erp_products = self.db.query(Product).options(

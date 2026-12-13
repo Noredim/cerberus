@@ -37,6 +37,7 @@ export function ProductSearchModal({
   const [isSearching, setIsSearching] = useState(false);
   const [isQuickCreateOpen, setIsQuickCreateOpen] = useState(false);
   const [selectedProducts, setSelectedProducts] = useState<Product[]>([]);
+  const [onlyAvailable, setOnlyAvailable] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -63,6 +64,7 @@ export function ProductSearchModal({
             sales_team_id?: string;
             empresa_erp?: string;
             only_erp_correlated?: boolean;
+            only_available?: boolean;
           } = { limit: 200 };
 
           const cleanQuery = searchTerm.trimStart();
@@ -84,6 +86,9 @@ export function ProductSearchModal({
           } else if (onlyErpCorrelated) {
             params.only_erp_correlated = true;
           }
+          if (onlyAvailable) {
+            params.only_available = true;
+          }
 
           const res = await api.get('/cadastro/produtos', { params });
           setResults(res.data);
@@ -97,7 +102,7 @@ export function ProductSearchModal({
     }, 250);
 
     return () => clearTimeout(delayDebounceFn);
-  }, [searchTerm, salesBudgetId, licitacaoId, salesTeamId, targetEmpresaErp, onlyErpCorrelated, isOpen]);
+  }, [searchTerm, salesBudgetId, licitacaoId, salesTeamId, targetEmpresaErp, onlyErpCorrelated, onlyAvailable, isOpen]);
 
   if (!isOpen) return null;
 
@@ -137,6 +142,22 @@ export function ProductSearchModal({
               >
                 <X className="w-4 h-4" />
               </button>
+            )}
+          </div>
+          <div className="mt-2.5 flex items-center justify-between gap-3">
+            <label className="inline-flex items-center gap-2 cursor-pointer select-none text-xs font-medium text-text-primary">
+              <input
+                type="checkbox"
+                checked={onlyAvailable}
+                onChange={(e) => setOnlyAvailable(e.target.checked)}
+                className="w-4 h-4 rounded border-border-strong text-brand-primary focus:ring-brand-primary"
+              />
+              <span>Apenas itens aptos (com Saldo em Estoque ou Cotação &lt; 30 dias)</span>
+            </label>
+            {onlyAvailable && (
+              <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded-full">
+                Filtro ativo ({results.length})
+              </span>
             )}
           </div>
         </div>

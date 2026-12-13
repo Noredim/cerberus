@@ -99,19 +99,25 @@ const KitAnalyticReport: React.FC = () => {
         <div className="w-full bg-surface min-h-screen pb-10 print:bg-white print:p-0">
             <style>{`
                 @media print {
-                    @page { size: A4 portrait; margin: 10mm; }
+                    @page { size: A4 landscape; margin: 8mm; }
                     body {
                         -webkit-print-color-adjust: exact !important;
                         print-color-adjust: exact !important;
                         background: white !important;
                     }
-                    table, tr, tbody, thead, tfoot, .break-inside-avoid {
+                    thead {
+                        display: table-header-group;
+                    }
+                    tr, .break-inside-avoid {
                         page-break-inside: avoid !important;
                         break-inside: avoid !important;
                     }
+                    .break-after-avoid {
+                        page-break-after: avoid !important;
+                        break-after: avoid !important;
+                    }
                     * {
-                        /* Slight reduction in print to fit A4 portrait comfortably */
-                        font-size: 0.98em;
+                        font-size: 0.96em;
                     }
                 }
             `}</style>

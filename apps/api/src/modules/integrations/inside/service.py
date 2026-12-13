@@ -2275,7 +2275,7 @@ class InsideIntegrationService:
         1. Desmembra estritamente Produtos (codProduto) x Serviços/Recorrência (codServico).
         2. Bloqueia se não estiver 100% correlacionado, ativo no Cerberus e em operação no Inside ERP.
         3. Resolve Cliente existente (codCliente) OU Prospect (codProspect) na Unidade 1.
-        4. Cadastra Orçamento com orcamentoLiberado=false (Status 'A').
+        4. Cadastra Orçamento sem enviar o campo orcamentoLiberado (Status 'A').
         5. Vincula Produtos (/orcamento/produto) e Serviços (/orcamento/servico).
 
         Com dry_run=True executa apenas a pré-validação (nenhuma escrita no Inside) e retorna o relatório de pendências.
@@ -2881,7 +2881,7 @@ class InsideIntegrationService:
                     db.commit()
                     raise HTTPException(status_code=502, detail=msg_err)
 
-        # ── 4. Cadastrar Orçamento no Inside ERP (Status = 'A' via codProspect + orcamentoLiberado = False) ──
+        # ── 4. Cadastrar Orçamento no Inside ERP (Status = 'A' via codProspect) ──
         now_dt = datetime.now()
         base_emissao = budget.data_orcamento.replace(tzinfo=None) if getattr(budget.data_orcamento, "tzinfo", None) else (budget.data_orcamento or now_dt)
         base_validade = budget.data_vencimento_inicial.replace(tzinfo=None) if getattr(budget.data_vencimento_inicial, "tzinfo", None) else budget.data_vencimento_inicial
@@ -2897,7 +2897,6 @@ class InsideIntegrationService:
             "modalidade": "V",
             "emissao": dt_emissao,
             "validade": dt_validade,
-            "orcamentoLiberado": False,
             "valorMonitoramento": round(total_mensal_recorrencia, 2) if total_mensal_recorrencia > 0 else round(total_venda_unica, 2),
             "valorComodato": 0,
         }

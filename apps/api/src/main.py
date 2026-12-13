@@ -44,6 +44,7 @@ from src.modules.tax_recovery.router import router as tax_recovery_router
 from src.modules.leads.router import router as leads_router
 from src.modules.integrations.google.router import router as google_integrations_router
 from src.modules.integrations.inside.router import router as inside_integrations_router
+from src.modules.integrations.wars_lab.router import router as wars_lab_integrations_router
 from src.modules.integrations.inside.scheduler import start_inside_sync_scheduler, stop_inside_sync_scheduler
 from src.modules.marketing.router import router as marketing_router
 from src.modules.backup.scheduler import start_backup_scheduler, stop_backup_scheduler
@@ -258,5 +259,6 @@ app.include_router(tax_recovery_router)
 app.include_router(leads_router)
 app.include_router(google_integrations_router)
 app.include_router(inside_integrations_router)
+app.include_router(wars_lab_integrations_router)
 app.include_router(marketing_router)
 

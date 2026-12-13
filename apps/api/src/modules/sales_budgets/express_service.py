@@ -614,19 +614,31 @@ def save_express_sale(
         if existing_kit:
             cloned_kit = existing_kit
         else:
-            # Clone global kit to associate directly with this sales budget
-            cloned_kit = kit_svc.clone_kit(
-                source_kit_id=str(item_input.opportunity_kit_id),
-                tenant_id=tenant_id,
-                company_id=company_id,
-                sales_budget_id=str(budget.id)
-            )
+            # Se o kit foi criado exclusivamente dentro desta Venda Express (is_express_exclusive e ainda sem budget),
+            # vincula diretamente ao orçamento em vez de clonar e deixar rascunho órfão.
+            express_draft_kit = db.query(OpportunityKit).filter(
+                OpportunityKit.id == item_input.opportunity_kit_id,
+                OpportunityKit.sales_budget_id.is_(None),
+                OpportunityKit.is_express_exclusive.is_(True),
+            ).first()
+            if express_draft_kit:
+                express_draft_kit.sales_budget_id = budget.id
+                db.flush()
+                cloned_kit = express_draft_kit
+            else:
+                # Clone global kit to associate directly with this sales budget
+                cloned_kit = kit_svc.clone_kit(
+                    source_kit_id=str(item_input.opportunity_kit_id),
+                    tenant_id=tenant_id,
+                    company_id=company_id,
+                    sales_budget_id=str(budget.id)
+                )
 
         kit_id_map[str(item_input.opportunity_kit_id)] = str(cloned_kit.id)
 
         # Update cloned kit commission and commercial policy without mutating its catalog base pricing factor
-        cloned_kit.perc_comissao = pricing.comissao_percentual
-        cloned_kit.perc_despesa_operacional = pricing.despesa_operacional_percentual
+        cloned_kit.perc_comissao = min(pricing.comissao_percentual, Decimal("99.9999"))
+        cloned_kit.perc_despesa_operacional = min(pricing.despesa_operacional_percentual, Decimal("99.9999"))
         cloned_kit.commercial_policy_id = pricing.commercial_policy_id
         db.add(cloned_kit)
         db.flush()

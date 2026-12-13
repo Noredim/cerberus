@@ -388,6 +388,7 @@ export interface OpportunityKitFormProps {
   initialTipoContrato?: string;
   onSuccess?: (savedKit?: any) => void;
   modalEditKitId?: string | null;
+  isExpressExclusive?: boolean;
 }
 
 export const OpportunityKitForm = ({
@@ -402,7 +403,8 @@ export const OpportunityKitForm = ({
   initialTaxaManutencao,
   initialTipoContrato = 'LOCACAO',
   onSuccess,
-  modalEditKitId
+  modalEditKitId,
+  isExpressExclusive = false
 }: OpportunityKitFormProps = {}) => {
   const { kitId: routeKitId } = useParams();
   const kitId = isModal ? modalEditKitId : routeKitId;
@@ -1281,7 +1283,8 @@ export const OpportunityKitForm = ({
         // Force the current budget ID into the payload if we are cloning or creating within a budget
         const finalPayload = {
           ...payload,
-          sales_budget_id: sourceBudgetId || form.sales_budget_id
+          sales_budget_id: sourceBudgetId || form.sales_budget_id,
+          is_express_exclusive: Boolean(isExpressExclusive || sourceBudgetId || form.sales_budget_id),
         };
         const resp = await api.post(`/opportunity-kits/company/${activeCompanyId}`, finalPayload);
         savedKit = resp.data;

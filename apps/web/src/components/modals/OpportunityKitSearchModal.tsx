@@ -187,7 +187,22 @@ export function OpportunityKitSearchModal({
               </div>
             )}
 
-            {filteredResults.map((kit) => (
+            {filteredResults.map((kit) => {
+              const tipoNorm = String(kit.tipo_contrato || '').toUpperCase();
+              const isRecorrencia = tipoNorm === 'LOCACAO' || tipoNorm === 'COMODATO';
+              const tipoLabelMap: Record<string, string> = {
+                VENDA_EQUIPAMENTOS: 'Venda de Equipamentos',
+                INSTALACAO: 'Instalação',
+                LOCACAO: 'Locação',
+                COMODATO: 'Comodato',
+              };
+              const tipoLabel = tipoLabelMap[tipoNorm] || kit.tipo_contrato;
+              const valorExibicao = isRecorrencia
+                ? (kit.summary?.valor_mensal_antes_impostos ?? kit.summary?.valor_mensal_kit ?? 0)
+                : (kit.summary?.faturamento_total_venda ?? kit.summary?.venda_equipamentos_total ?? kit.summary?.valor_venda_instalacao ?? kit.summary?.valor_mensal_antes_impostos ?? 0);
+              const valorLabel = isRecorrencia ? 'Valor Mensal:' : (tipoNorm === 'INSTALACAO' ? 'Valor Instalação:' : 'Valor da Venda:');
+
+              return (
               <div 
                 key={kit.id}
                 onClick={() => {
@@ -202,13 +217,15 @@ export function OpportunityKitSearchModal({
                   </div>
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-text-muted">
                     <span className="flex items-center gap-1">
-                      <span className="font-medium">Tipo:</span> {kit.tipo_contrato}
+                      <span className="font-medium">Tipo:</span> {tipoLabel}
                     </span>
+                    {isRecorrencia && (
+                      <span className="flex items-center gap-1 border-l pl-4 border-border-subtle">
+                        <span className="font-medium">Mensalidades:</span> {kit.summary?.prazo_mensalidades || kit.prazo_contrato_meses || 0}
+                      </span>
+                    )}
                     <span className="flex items-center gap-1 border-l pl-4 border-border-subtle">
-                      <span className="font-medium">Mensalidades:</span> {kit.summary?.prazo_mensalidades || 0}
-                    </span>
-                    <span className="flex items-center gap-1 border-l pl-4 border-border-subtle">
-                      <span className="font-medium">Valor Estimado:</span> {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(kit.summary?.valor_mensal_antes_impostos ?? kit.summary?.valor_mensal_kit ?? 0)}
+                      <span className="font-medium">{valorLabel}</span> {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(valorExibicao)}
                     </span>
 
                   </div>
@@ -220,7 +237,8 @@ export function OpportunityKitSearchModal({
                   </Button>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       </div>

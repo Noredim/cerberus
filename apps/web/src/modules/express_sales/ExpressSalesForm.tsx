@@ -9,6 +9,7 @@ import {
   Send, Copy, ExternalLink, FileText, MessageCircle, Mail, UploadCloud, TrendingUp
 } from 'lucide-react';
 import { api, resolveMediaUrl } from '../../services/api';
+import { warsLabApi } from '../../services/warsLabApi';
 import { useAuth } from '../../contexts/AuthContext';
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
@@ -334,6 +335,8 @@ export function ExpressSalesForm() {
   // Customer Onboarding (Ficha Cadastral), Proposal Delivery & ERP State
   const [onboardingLink, setOnboardingLink] = useState<OnboardingLinkInfo | null>(null);
   const [proposalDelivery, setProposalDelivery] = useState<ProposalDeliveryInfo | null>(null);
+  const [warsLabInfo, setWarsLabInfo] = useState<any>(null);
+  const [sendingWarsLabReturn, setSendingWarsLabReturn] = useState(false);
   const [customerContact, setCustomerContact] = useState<{ email?: string; telefone?: string }>({});
   const [isResendModalOpen, setIsResendModalOpen] = useState(false);
   const [resendingOnboarding, setResendingOnboarding] = useState(false);
@@ -538,6 +541,7 @@ export function ExpressSalesForm() {
       setBudgetStatus(b.status || 'EM_LANCAMENTO');
       setOnboardingLink(b.onboarding_link || null);
       setProposalDelivery(b.proposal_delivery || null);
+      setWarsLabInfo(b.wars_lab_info || null);
       setStockValidation(b.stock_validation || null);
       setInsideSyncInfo({
         insideOrcamentoId: b.inside_orcamento_id ?? b.onboarding_link?.inside_orcamento_id ?? null,
@@ -1798,6 +1802,14 @@ export function ExpressSalesForm() {
                   {numeroOrcamento} (v{budgetVersion})
                 </span>
               )}
+              {warsLabInfo && (
+                <span
+                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-500/25"
+                  title={`Projeto Wars Lab: ${warsLabInfo.id_externo} | Versão ${warsLabInfo.last_versao}`}
+                >
+                  Wars Lab · v{warsLabInfo.last_versao}
+                </span>
+              )}
               {/* Status Badge */}
               {budgetStatus === 'EM_APROVACAO_CLIENTE' && (
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-indigo-500/10 text-indigo-600 border border-indigo-500/20">
@@ -1879,6 +1891,30 @@ export function ExpressSalesForm() {
                   </span>
                 )}
               </button>
+
+              {/* Reenviar Preços ao Wars Lab (quando originado do Wars Lab Projetos) */}
+              {warsLabInfo && budgetIdParam && (
+                <button
+                  type="button"
+                  disabled={sendingWarsLabReturn}
+                  onClick={async () => {
+                    setSendingWarsLabReturn(true);
+                    try {
+                      const ret = await warsLabApi.sendReturn(budgetIdParam, 'precificado', `Readequado no Cerberus (${numeroOrcamento})`);
+                      alert(`Preços reenviados ao Wars Lab com sucesso! Itens precificados: ${ret?.itens_precificados ?? 'OK'}`);
+                    } catch (err: any) {
+                      alert(err?.response?.data?.detail || 'Erro ao reenviar preços para o Wars Lab.');
+                    } finally {
+                      setSendingWarsLabReturn(false);
+                    }
+                  }}
+                  className="flex items-center gap-2 px-3.5 py-2 text-sm font-semibold border border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300 hover:bg-sky-500/20 rounded-lg shadow-sm transition-all disabled:opacity-60"
+                  title="Enviar valores unitários atualizados para o Wars Lab Projetos"
+                >
+                  {sendingWarsLabReturn ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                  <span>Reenviar Preços Wars Lab</span>
+                </button>
+              )}
 
               {/* Imprimir Proposta */}
               <button
@@ -3655,6 +3691,7 @@ export function ExpressSalesForm() {
             <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-bg-deep">
               <OpportunityKitForm
                 isModal={true}
+                isExpressExclusive={true}
                 initialSalesBudgetId={budgetIdParam}
                 initialSalesTeamId={salesTeamId}
                 initialSalesTeamNome={selectedTeam?.nome}

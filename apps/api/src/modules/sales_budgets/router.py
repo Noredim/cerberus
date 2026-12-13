@@ -1154,6 +1154,24 @@ def get_secure_onboarding_attachment_endpoint(
     )
 
 
+@router.post("/express/{budget_id}/onboarding-attachments")
+async def upload_analyst_onboarding_attachment_endpoint(
+    budget_id: UUID,
+    doc_label: str = Form(...),
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return await onboarding_service.upload_analyst_onboarding_attachment(
+        db=db,
+        tenant_id=current_user.tenant_id,
+        budget_id=budget_id,
+        current_user=current_user,
+        doc_label=doc_label,
+        file=file,
+    )
+
+
 @router.get("/public/ficha-cadastral/{token}")
 def get_public_ficha_cadastral_endpoint(
     token: str,
@@ -1673,6 +1691,23 @@ def _budget_to_dict(budget, db: Session = None) -> dict:
         "proposal_delivery": (
             __import__("src.modules.sales_budgets.proposal_dispatch_service", fromlist=["serialize_proposal_delivery"])
             .serialize_proposal_delivery(db, budget.id)
+        ) if db is not None else None,
+        "wars_lab_info": (
+            lambda lnk: {
+                "id_externo": lnk.id_externo,
+                "projeto_nome": lnk.projeto_nome,
+                "segmento": lnk.segmento,
+                "sistema": lnk.sistema,
+                "tipo": lnk.tipo,
+                "last_versao": lnk.last_versao,
+                "wars_lab_status": lnk.wars_lab_status,
+                "descontos_aplicados": lnk.descontos_aplicados,
+                "last_returned_at": lnk.last_returned_at.isoformat() if lnk.last_returned_at else None,
+            } if lnk else None
+        )(
+            db.query(
+                __import__("src.modules.integrations.wars_lab.models", fromlist=["WarsLabOpportunity"]).WarsLabOpportunity
+            ).filter_by(sales_budget_id=budget.id).first()
         ) if db is not None else None,
         "vendedor_id": str(budget.vendedor_id) if budget.vendedor_id else None,
         "sales_team_id": str(budget.sales_team_id) if budget.sales_team_id else None,
