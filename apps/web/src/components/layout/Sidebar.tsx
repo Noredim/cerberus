@@ -195,7 +195,7 @@ const Sidebar: React.FC<SidebarProps> = ({ isOpen, toggle }) => {
                         return {
                             ...item,
                             subItems: item.subItems?.filter(sub => 
-                                ['Análise de NF-e', 'Acompanhamento Mensal', 'Recuperação de Impostos'].includes(sub.label)
+                                ['Análise de NF-e', 'Apuração Assistida', 'Acompanhamento Mensal', 'Recuperação de Impostos'].includes(sub.label)
                             )
                         };
                     }

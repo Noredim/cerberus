@@ -34,6 +34,62 @@ class PurchaseBudgetService:
         )
 
     @staticmethod
+    def _apply_sales_budget_filter(db: Session, query, sales_budget_id: UUID):
+        from sqlalchemy import union_all
+        from src.modules.sales_budgets.models import (
+            SalesBudgetPurchaseBudget,
+            SalesBudgetItem,
+            RentalBudgetItem,
+        )
+        from src.modules.opportunity_kits.models import OpportunityKitItem
+        from src.modules.products.models import Product
+
+        direct_pb_q = db.query(SalesBudgetPurchaseBudget.purchase_budget_id).filter(
+            SalesBudgetPurchaseBudget.sales_budget_id == sales_budget_id
+        )
+
+        sbi_prods = db.query(SalesBudgetItem.product_id.label("pid")).filter(
+            SalesBudgetItem.budget_id == sales_budget_id,
+            SalesBudgetItem.product_id.isnot(None),
+        )
+        rbi_prods = db.query(RentalBudgetItem.product_id.label("pid")).filter(
+            RentalBudgetItem.budget_id == sales_budget_id,
+            RentalBudgetItem.product_id.isnot(None),
+        )
+        kit_ids_q = db.query(SalesBudgetItem.opportunity_kit_id.label("kid")).filter(
+            SalesBudgetItem.budget_id == sales_budget_id,
+            SalesBudgetItem.opportunity_kit_id.isnot(None),
+        ).union(
+            db.query(RentalBudgetItem.opportunity_kit_id.label("kid")).filter(
+                RentalBudgetItem.budget_id == sales_budget_id,
+                RentalBudgetItem.opportunity_kit_id.isnot(None),
+            )
+        )
+        kit_prods = db.query(OpportunityKitItem.product_id.label("pid")).filter(
+            OpportunityKitItem.kit_id.in_(kit_ids_q),
+            OpportunityKitItem.product_id.isnot(None),
+        )
+        all_prod_ids_q = sbi_prods.union(rbi_prods, kit_prods)
+
+        ref_rev_q = db.query(Product.orcamento_referencia_revenda_id.label("pbid")).filter(
+            Product.id.in_(all_prod_ids_q),
+            Product.orcamento_referencia_revenda_id.isnot(None),
+        )
+        ref_uso_q = db.query(Product.orcamento_referencia_uso_consumo_id.label("pbid")).filter(
+            Product.id.in_(all_prod_ids_q),
+            Product.orcamento_referencia_uso_consumo_id.isnot(None),
+        )
+
+        return query.filter(
+            or_(
+                PurchaseBudget.sales_budget_id == sales_budget_id,
+                PurchaseBudget.id.in_(direct_pb_q),
+                PurchaseBudget.id.in_(ref_rev_q),
+                PurchaseBudget.id.in_(ref_uso_q),
+            )
+        )
+
+    @staticmethod
     def get_budgets(db: Session, tenant_id: str, skip: int = 0, limit: int = 100, supplier_id: Optional[str] = None, sales_budget_id: Optional[UUID] = None, company_id: Optional[str] = None, licitacao_id: Optional[UUID] = None, q: Optional[str] = None):
         # returns budgets with nested supplier and items
         query = db.query(PurchaseBudget).filter(PurchaseBudget.tenant_id == tenant_id)
@@ -42,17 +98,7 @@ class PurchaseBudgetService:
         if supplier_id:
             query = query.filter(PurchaseBudget.supplier_id == supplier_id)
         if sales_budget_id:
-            from src.modules.sales_budgets.models import SalesBudgetPurchaseBudget
-            query = query.filter(
-                or_(
-                    PurchaseBudget.sales_budget_id == sales_budget_id,
-                    PurchaseBudget.id.in_(
-                        db.query(SalesBudgetPurchaseBudget.purchase_budget_id).filter(
-                            SalesBudgetPurchaseBudget.sales_budget_id == sales_budget_id
-                        )
-                    )
-                )
-            )
+            query = PurchaseBudgetService._apply_sales_budget_filter(db, query, sales_budget_id)
         if licitacao_id:
             query = query.filter(PurchaseBudget.licitacao_id == licitacao_id)
         query = PurchaseBudgetService._apply_search_filter(query, q)
@@ -66,17 +112,7 @@ class PurchaseBudgetService:
         if supplier_id:
             query = query.filter(PurchaseBudget.supplier_id == supplier_id)
         if sales_budget_id:
-            from src.modules.sales_budgets.models import SalesBudgetPurchaseBudget
-            query = query.filter(
-                or_(
-                    PurchaseBudget.sales_budget_id == sales_budget_id,
-                    PurchaseBudget.id.in_(
-                        db.query(SalesBudgetPurchaseBudget.purchase_budget_id).filter(
-                            SalesBudgetPurchaseBudget.sales_budget_id == sales_budget_id
-                        )
-                    )
-                )
-            )
+            query = PurchaseBudgetService._apply_sales_budget_filter(db, query, sales_budget_id)
         if licitacao_id:
             query = query.filter(PurchaseBudget.licitacao_id == licitacao_id)
         query = PurchaseBudgetService._apply_search_filter(query, q)
