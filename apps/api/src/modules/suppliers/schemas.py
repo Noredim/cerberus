@@ -111,6 +111,7 @@ class SupplierOut(SupplierBase):
     data_situacao_especial: Optional[date] = None
     efr: Optional[str] = None
     rfb_ultima_atualizacao: Optional[datetime] = None
+    ultima_atualizacao: Optional[datetime] = None
     created_at: datetime
     updated_at: datetime
     

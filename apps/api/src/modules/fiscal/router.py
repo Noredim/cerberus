@@ -72,6 +72,13 @@ async def create_analysis(
         user_id=current_user.id,
         force_reprocess=force_reprocess
     )
+    from src.modules.ibscbs.rfb_enrichment_service import ensure_supplier_rfb_fresh_by_cnpj
+    issuer_cnpj = (
+        getattr(analysis.fiscal_document, "issuer_cnpj", None)
+        if getattr(analysis, "fiscal_document", None)
+        else getattr(analysis, "issuer_cnpj", None)
+    )
+    await ensure_supplier_rfb_fresh_by_cnpj(db, current_user.tenant_id, issuer_cnpj)
     return analysis
 
 
@@ -236,7 +243,7 @@ async def preview_batch_xmls(
 
 
 @router.post("/acompanhamento-nfe/importar", response_model=BatchImportSummary, status_code=status.HTTP_201_CREATED)
-def import_classified_batch(
+async def import_classified_batch(
     payload: BatchImportRequest,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
@@ -245,7 +252,7 @@ def import_classified_batch(
     Importa definitivamente as notas fiscais previamente classificadas.
     """
     notes_data = [item.dict() for item in payload.notes]
-    return NfeAnalysisService.import_classified_notes(
+    summary = NfeAnalysisService.import_classified_notes(
         db=db,
         tenant_id=current_user.tenant_id,
         notes=notes_data,
@@ -253,6 +260,14 @@ def import_classified_batch(
         force_reprocess=payload.force_reprocess_duplicates,
         allow_event_without_invoice=payload.allow_event_without_invoice
     )
+    from src.modules.ibscbs.rfb_enrichment_service import ensure_supplier_rfb_fresh_by_cnpj
+    seen_cnpjs = set()
+    for note in notes_data:
+        cnpj = note.get("issuer_cnpj") or note.get("cnpj_emitente")
+        if cnpj and cnpj not in seen_cnpjs:
+            seen_cnpjs.add(cnpj)
+            await ensure_supplier_rfb_fresh_by_cnpj(db, current_user.tenant_id, cnpj)
+    return summary
 
 
 @router.get("/acompanhamento-nfe", response_model=PaginatedMonthlyDocumentsOut)

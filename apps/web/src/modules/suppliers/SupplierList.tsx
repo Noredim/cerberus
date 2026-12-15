@@ -22,14 +22,20 @@ const SupplierList: React.FC = () => {
     const [suppliers, setSuppliers] = useState<Supplier[]>([]);
     const [loading, setLoading] = useState(true);
     const [searchTerm, setSearchTerm] = useState('');
+    const [page, setPage] = useState(1);
+    const [pageSize, setPageSize] = useState(20);
+    const [total, setTotal] = useState(0);
     const [enriching, setEnriching] = useState(false);
     const [enrichMsg, setEnrichMsg] = useState<string | null>(null);
 
-    const fetchSuppliers = async () => {
+    const fetchSuppliers = async (targetPage = page, targetSize = pageSize, query = searchTerm) => {
         try {
             setLoading(true);
-            const response = await api.get('/cadastro/fornecedores');
-            setSuppliers(response.data);
+            const params: Record<string, any> = { page: targetPage, page_size: targetSize };
+            if (query.trim()) params.q = query.trim();
+            const response = await api.get('/cadastro/fornecedores/paginado', { params });
+            setSuppliers(response.data.items || []);
+            setTotal(response.data.total ?? 0);
         } catch (error) {
             console.error('Erro ao buscar fornecedores:', error);
         } finally {
@@ -38,17 +44,44 @@ const SupplierList: React.FC = () => {
     };
 
     useEffect(() => {
-        fetchSuppliers();
-    }, []);
+        const timer = setTimeout(() => {
+            fetchSuppliers(page, pageSize, searchTerm);
+        }, 250);
+        return () => clearTimeout(timer);
+    }, [page, pageSize, searchTerm]);
 
-    const filteredSuppliers = suppliers.filter(s => {
-        const search = searchTerm.toLowerCase();
-        return (
-            s.razao_social.toLowerCase().includes(search) ||
-            s.cnpj.includes(search) ||
-            (s.nome_fantasia && s.nome_fantasia.toLowerCase().includes(search))
-        );
-    });
+    const getCrtInfo = (s: Supplier) => {
+        if (s.simei_optante) {
+            return { label: 'MEI / SIMEI', sub: s.crt ? `CRT ${s.crt}` : 'CRT 1', variant: 'info' as const };
+        }
+        if (s.simples_optante || s.crt === '1' || s.crt === '2' || s.forma_apuracao_ibscbs?.startsWith('SIMPLES')) {
+            return { label: 'Simples Nacional', sub: s.crt ? `CRT ${s.crt}` : 'CRT 1', variant: 'info' as const };
+        }
+        if (s.crt === '3' || s.simples_optante === false || s.forma_apuracao_ibscbs === 'REGULAR') {
+            return { label: 'Regular', sub: 'CRT 3', variant: 'neutral' as const };
+        }
+        return { label: 'Não Informado', sub: '', variant: 'warning' as const };
+    };
+
+    const isStale30d = (iso?: string | null) => {
+        if (!iso) return true;
+        const ts = new Date(iso).getTime();
+        if (Number.isNaN(ts)) return true;
+        return Date.now() - ts > 30 * 24 * 60 * 60 * 1000;
+    };
+
+    const formatDateTime = (iso?: string | null) => {
+        if (!iso) return null;
+        const d = new Date(iso);
+        if (Number.isNaN(d.getTime())) return null;
+        return d.toLocaleString('pt-BR', {
+            day: '2-digit',
+            month: '2-digit',
+            year: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit',
+        });
+    };
 
     const handleEnrichRfb = async () => {
         try {
@@ -127,7 +160,10 @@ const SupplierList: React.FC = () => {
                             placeholder="Pesquisar por Razão Social, CNPJ ou Nome Fantasia..."
                             className="pl-10"
                             value={searchTerm}
-                            onChange={(e) => setSearchTerm(e.target.value)}
+                            onChange={(e) => {
+                                setSearchTerm(e.target.value);
+                                setPage(1);
+                            }}
                         />
                     </div>
                 </div>
@@ -138,6 +174,8 @@ const SupplierList: React.FC = () => {
                             <tr className="bg-bg-deep border-bottom border-border-subtle">
                                 <th className="px-6 py-4 text-sm font-semibold text-text-muted uppercase tracking-wider">Fornecedor</th>
                                 <th className="px-6 py-4 text-sm font-semibold text-text-muted uppercase tracking-wider">CNPJ</th>
+                                <th className="px-6 py-4 text-sm font-semibold text-text-muted uppercase tracking-wider">Tipo / CRT</th>
+                                <th className="px-6 py-4 text-sm font-semibold text-text-muted uppercase tracking-wider">Última Atualização</th>
                                 <th className="px-6 py-4 text-sm font-semibold text-text-muted uppercase tracking-wider">Cidade/UF</th>
                                 <th className="px-6 py-4 text-sm font-semibold text-text-muted uppercase tracking-wider">Status</th>
                                 <th className="px-6 py-4 text-sm font-semibold text-text-muted uppercase tracking-wider text-right">Ações</th>
@@ -146,20 +184,24 @@ const SupplierList: React.FC = () => {
                         <tbody className="divide-y divide-border-subtle bg-surface">
                             {loading ? (
                                 <tr>
-                                    <td colSpan={5} className="px-6 py-12 text-center text-text-muted">
+                                    <td colSpan={7} className="px-6 py-12 text-center text-text-muted">
                                         <div className="flex items-center justify-center gap-2">
                                             <div className="w-5 h-5 border-2 border-brand-primary border-t-transparent rounded-full animate-spin"></div>
                                             Carregando...
                                         </div>
                                     </td>
                                 </tr>
-                            ) : filteredSuppliers.length === 0 ? (
+                            ) : suppliers.length === 0 ? (
                                 <tr>
-                                    <td colSpan={5} className="px-6 py-12 text-center text-text-muted">
+                                    <td colSpan={7} className="px-6 py-12 text-center text-text-muted">
                                         Nenhum fornecedor encontrado.
                                     </td>
                                 </tr>
-                            ) : filteredSuppliers.map((s) => (
+                            ) : suppliers.map((s) => {
+                                const crtInfo = getCrtInfo(s);
+                                const formattedUpd = formatDateTime(s.ultima_atualizacao);
+                                const stale = isStale30d(s.ultima_atualizacao);
+                                return (
                                 <tr
                                     key={s.id}
                                     className="hover:bg-bg-deep/50 transition-colors group cursor-pointer"
@@ -175,8 +217,30 @@ const SupplierList: React.FC = () => {
                                             )}
                                         </div>
                                     </td>
-                                    <td className="px-6 py-4 text-sm font-medium">
+                                    <td className="px-6 py-4 text-sm font-medium whitespace-nowrap">
                                         {s.cnpj.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, "$1.$2.$3/$4-$5")}
+                                    </td>
+                                    <td className="px-6 py-4">
+                                        <div className="flex flex-col gap-0.5">
+                                            <Badge variant={crtInfo.variant} className="w-fit text-[11px]">
+                                                {crtInfo.label}
+                                            </Badge>
+                                            {crtInfo.sub && (
+                                                <span className="text-[10px] text-text-muted font-mono">{crtInfo.sub}</span>
+                                            )}
+                                        </div>
+                                    </td>
+                                    <td className="px-6 py-4 text-xs">
+                                        {formattedUpd ? (
+                                            <div className="flex flex-col gap-0.5">
+                                                <span className="text-text-primary font-medium">{formattedUpd}</span>
+                                                {stale && (
+                                                    <span className="text-[10px] text-amber-600 font-semibold">Desatualizado (&gt;30d)</span>
+                                                )}
+                                            </div>
+                                        ) : (
+                                            <span className="text-text-muted">Nunca consultado</span>
+                                        )}
                                     </td>
                                     <td className="px-6 py-4 text-sm text-text-muted">
                                         {s.bairro ? `${s.bairro}, ` : ''}{s.state_id || ''}
@@ -230,9 +294,53 @@ const SupplierList: React.FC = () => {
                                         </div>
                                     </td>
                                 </tr>
-                            ))}
+                                );
+                            })}
                         </tbody>
                     </table>
+                </div>
+
+                <div className="flex flex-col sm:flex-row items-center justify-between gap-3 mt-4 pt-4 border-t border-border-subtle text-sm text-text-muted">
+                    <div>
+                        {total > 0
+                            ? `Exibindo ${(page - 1) * pageSize + 1}–${Math.min(page * pageSize, total)} de ${total} fornecedores`
+                            : '0 fornecedores'}
+                    </div>
+                    <div className="flex items-center gap-3">
+                        <select
+                            value={pageSize}
+                            onChange={(e) => {
+                                setPageSize(Number(e.target.value));
+                                setPage(1);
+                            }}
+                            className="bg-bg-deep border border-border-subtle rounded-md px-2 py-1 text-xs text-text-primary outline-none"
+                        >
+                            <option value={20}>20 / pág.</option>
+                            <option value={50}>50 / pág.</option>
+                            <option value={100}>100 / pág.</option>
+                        </select>
+                        <div className="flex items-center gap-1.5">
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                disabled={page <= 1 || loading}
+                                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                            >
+                                Anterior
+                            </Button>
+                            <span className="px-2 text-xs font-medium text-text-primary">
+                                Página {page} de {Math.max(1, Math.ceil(total / pageSize))}
+                            </span>
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                disabled={page >= Math.ceil(total / pageSize) || loading}
+                                onClick={() => setPage((p) => p + 1)}
+                            >
+                                Próxima
+                            </Button>
+                        </div>
+                    </div>
                 </div>
             </Card>
         </div>

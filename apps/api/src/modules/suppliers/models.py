@@ -58,6 +58,7 @@ class Supplier(Base):
     data_situacao_especial = Column(Date, nullable=True)
     efr = Column(String(150), nullable=True)
     rfb_ultima_atualizacao = Column(DateTime(timezone=True), nullable=True)
+    ultima_atualizacao = Column(DateTime(timezone=True), nullable=True)
     rfb_raw_json = Column(JSONB, nullable=True)
     
     # Status e Auditoria

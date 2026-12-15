@@ -271,9 +271,26 @@ class NFeXmlParser:
         emit_node = find_node_by_local_name(inf_nfe_node, "emit")
         issuer_cnpj = get_child_text(emit_node, "CNPJ") if emit_node is not None else None
         issuer_name = get_child_text(emit_node, "xNome") if emit_node is not None else None
+        issuer_fantasy = get_child_text(emit_node, "xFant") if emit_node is not None else None
         issuer_ie = get_child_text(emit_node, "IE") if emit_node is not None else None
+        issuer_crt = get_child_text(emit_node, "CRT") if emit_node is not None else None
         ender_emit_node = find_node_by_local_name(emit_node, "enderEmit") if emit_node is not None else None
         uf_emit = get_child_text(ender_emit_node, "UF") if ender_emit_node is not None else None
+        emit_data = {
+            "cnpj": issuer_cnpj,
+            "razao_social": issuer_name,
+            "nome_fantasia": issuer_fantasy,
+            "inscricao_estadual": issuer_ie,
+            "crt": issuer_crt,
+            "logradouro": get_child_text(ender_emit_node, "xLgr") if ender_emit_node is not None else None,
+            "numero": get_child_text(ender_emit_node, "nro") if ender_emit_node is not None else None,
+            "complemento": get_child_text(ender_emit_node, "xCpl") if ender_emit_node is not None else None,
+            "bairro": get_child_text(ender_emit_node, "xBairro") if ender_emit_node is not None else None,
+            "cep": get_child_text(ender_emit_node, "CEP") if ender_emit_node is not None else None,
+            "municipio_ibge": get_child_text(ender_emit_node, "cMun") if ender_emit_node is not None else None,
+            "uf": uf_emit,
+            "telefone": get_child_text(ender_emit_node, "fone") if ender_emit_node is not None else None,
+        }
 
         # Destinatário
         dest_node = find_node_by_local_name(inf_nfe_node, "dest")
@@ -628,6 +645,7 @@ class NFeXmlParser:
             "issuer_name": issuer_name,
             "issuer_ie": issuer_ie,
             "uf_emit": uf_emit,
+            "emit_data": emit_data,
             "recipient_cnpj": recipient_cnpj,
             "recipient_name": recipient_name,
             "uf_dest": uf_dest,

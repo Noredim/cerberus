@@ -50,7 +50,7 @@ class SupplierService:
                 filters.append(Supplier.cnpj.ilike(f"%{q_clean}%"))
             query = query.filter(or_(*filters))
             
-        return query.offset(skip).limit(limit).all()
+        return query.order_by(Supplier.razao_social.asc()).offset(skip).limit(limit).all()
 
     def count_suppliers(self, tenant_id: str, q: Optional[str] = None, company_id: Optional[str] = None) -> int:
         query = self.db.query(Supplier).filter(Supplier.tenant_id == tenant_id)

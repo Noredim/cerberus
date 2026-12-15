@@ -47,6 +47,26 @@ def list_suppliers(
     service = SupplierService(db)
     return service.list_suppliers(current_user.tenant_id, q, skip, limit, active_company_id)
 
+@router.get("/paginado")
+def list_suppliers_paginated(
+    q: Optional[str] = Query(None),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=200),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    active_company_id: str = Depends(get_active_company)
+):
+    service = SupplierService(db)
+    skip = (page - 1) * page_size
+    items = service.list_suppliers(current_user.tenant_id, q, skip, page_size, active_company_id)
+    total = service.count_suppliers(current_user.tenant_id, q, active_company_id)
+    return {
+        "items": [SupplierOut.model_validate(item) for item in items],
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+    }
+
 @router.get("/{supplier_id}", response_model=SupplierOut)
 def get_supplier(
     supplier_id: str,

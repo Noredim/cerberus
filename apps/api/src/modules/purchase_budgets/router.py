@@ -45,7 +45,7 @@ def get_budget(
     return PurchaseBudgetService.get_budget_by_id(db, current_user.tenant_id, budget_id, company_id)
 
 @router.post("", response_model=schemas.PurchaseBudgetOut)
-def create_budget(
+async def create_budget(
     data: schemas.PurchaseBudgetCreate,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -53,7 +53,10 @@ def create_budget(
 ):
     if not company_id:
         raise HTTPException(status_code=400, detail="X-Company-Id header is required")
-    return PurchaseBudgetService.create_budget(db, current_user.tenant_id, company_id, data)
+    budget = PurchaseBudgetService.create_budget(db, current_user.tenant_id, company_id, data)
+    from src.modules.ibscbs.rfb_enrichment_service import ensure_supplier_rfb_fresh_by_id
+    await ensure_supplier_rfb_fresh_by_id(db, current_user.tenant_id, getattr(data, "supplier_id", None))
+    return budget
 
 @router.put("/{budget_id}", response_model=schemas.PurchaseBudgetOut)
 def update_budget(
@@ -100,6 +103,8 @@ async def import_budgets_excel(
         auto_create_products=auto_create_products,
         company_id=company_id
     )
+    from src.modules.ibscbs.rfb_enrichment_service import ensure_supplier_rfb_fresh_by_id
+    await ensure_supplier_rfb_fresh_by_id(db, current_user.tenant_id, supplier_id)
     return result
 
 @router.post("/import/link-product/{supplier_id}")

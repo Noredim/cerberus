@@ -1,4 +1,5 @@
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+import logging
 import re
 from typing import Any, Dict, List, Optional
 from fastapi import HTTPException
@@ -101,6 +102,7 @@ def apply_receitaws_to_supplier(
     supplier.status_comprovacao_ibscbs = "COMPROVADO"
     supplier.fonte_confirmacao_ibscbs = "RECEITAWS"
     supplier.data_consulta_ibscbs = now_utc
+    supplier.ultima_atualizacao = now_utc
 
     vigencia_inicio = fields["simples_data_opcao"] or date.today()
     existing_profile = (
@@ -223,6 +225,205 @@ async def enrich_suppliers_batch(
     }
 
 
+logger = logging.getLogger(__name__)
+
+
+def is_supplier_rfb_stale(supplier: Optional[Supplier], max_age_days: int = 30) -> bool:
+    if not supplier:
+        return False
+    last = supplier.ultima_atualizacao
+    if not last:
+        return True
+    if last.tzinfo is None:
+        last = last.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - last) > timedelta(days=max_age_days)
+
+
+async def ensure_supplier_rfb_fresh(
+    db: Session,
+    supplier: Optional[Supplier],
+    max_age_days: int = 30,
+) -> bool:
+    """Re-query ReceitaWS if supplier.ultima_atualizacao is missing or older than max_age_days."""
+    if not supplier or not is_supplier_rfb_stale(supplier, max_age_days=max_age_days):
+        return False
+    cnpj_digits = _only_digits(supplier.cnpj)
+    if len(cnpj_digits) != 14:
+        return False
+    try:
+        raw = await ReceitaWsProvider().consultar(cnpj_digits)
+        apply_receitaws_to_supplier(db, supplier, raw, commit=True)
+        return True
+    except Exception as exc:
+        db.rollback()
+        logger.warning("Reconsulta automática RFB ignorada para CNPJ %s: %s", cnpj_digits, exc)
+        return False
+
+
+async def ensure_supplier_rfb_fresh_by_id(
+    db: Session,
+    tenant_id: str,
+    supplier_id: Any,
+    max_age_days: int = 30,
+) -> bool:
+    if not supplier_id:
+        return False
+    sup = (
+        db.query(Supplier)
+        .filter(Supplier.tenant_id == tenant_id, Supplier.id == str(supplier_id))
+        .first()
+    )
+    return await ensure_supplier_rfb_fresh(db, sup, max_age_days=max_age_days)
+
+
+async def ensure_supplier_rfb_fresh_by_cnpj(
+    db: Session,
+    tenant_id: str,
+    cnpj: Optional[str],
+    company_id: Optional[str] = None,
+    max_age_days: int = 30,
+) -> bool:
+    cnpj_digits = _only_digits(cnpj)
+    if len(cnpj_digits) != 14:
+        return False
+    q = db.query(Supplier).filter(Supplier.tenant_id == tenant_id, Supplier.cnpj == cnpj_digits)
+    if company_id:
+        q = q.filter(Supplier.company_id == company_id)
+    sup = q.first()
+    return await ensure_supplier_rfb_fresh(db, sup, max_age_days=max_age_days)
+
+
+def upsert_supplier_from_xml(
+    db: Session,
+    tenant_id: str,
+    company_id: Optional[Any],
+    emit_data: Optional[Dict[str, Any]],
+) -> Optional[Supplier]:
+    """Create or update a Supplier from NF-e XML <emit> data, skipping own company CNPJs."""
+    if not emit_data or not isinstance(emit_data, dict):
+        return None
+
+    cnpj_digits = _only_digits(emit_data.get("cnpj"))
+    if len(cnpj_digits) != 14:
+        return None
+
+    from src.modules.companies.models import Company
+    from src.modules.catalog.models import City, State
+
+    # Skip if emitente is one of the tenant's own companies (nota de emissão própria / saída)
+    own_cnpjs = [
+        _only_digits(c[0])
+        for c in db.query(Company.cnpj).filter(Company.tenant_id == tenant_id).all()
+        if c[0]
+    ]
+    if cnpj_digits in own_cnpjs:
+        return None
+
+    resolved_company_id = company_id
+    if not resolved_company_id:
+        comp = db.query(Company).filter(Company.tenant_id == tenant_id).first()
+        resolved_company_id = comp.id if comp else None
+
+    q = db.query(Supplier).filter(Supplier.tenant_id == tenant_id, Supplier.cnpj == cnpj_digits)
+    if resolved_company_id:
+        sup = q.filter(Supplier.company_id == resolved_company_id).first() or q.first()
+    else:
+        sup = q.first()
+
+    uf_sigla = (emit_data.get("uf") or "").strip().upper() or None
+    mun_ibge = _only_digits(emit_data.get("municipio_ibge")) or None
+
+    state_id = None
+    if uf_sigla:
+        st = db.query(State).filter(State.sigla == uf_sigla).first()
+        if st:
+            state_id = st.id
+
+    municipality_id = None
+    if mun_ibge:
+        ct = db.query(City).filter(City.ibge_id == int(mun_ibge)).first() if mun_ibge.isdigit() else None
+        if ct:
+            municipality_id = ct.id
+
+    crt_xml = (emit_data.get("crt") or "").strip() or None
+    razao = (emit_data.get("razao_social") or "").strip().upper() or None
+    fantasia = (emit_data.get("nome_fantasia") or "").strip().upper() or None
+    ie = (emit_data.get("inscricao_estadual") or "").strip() or None
+    logradouro = (emit_data.get("logradouro") or "").strip().upper() or None
+    numero = (emit_data.get("numero") or "").strip().upper() or None
+    complemento = (emit_data.get("complemento") or "").strip().upper() or None
+    bairro = (emit_data.get("bairro") or "").strip().upper() or None
+    cep = _only_digits(emit_data.get("cep")) or None
+    telefone = _only_digits(emit_data.get("telefone")) or None
+
+    inferred_forma = None
+    if crt_xml in ("1", "2"):
+        inferred_forma = "SIMPLES_DAS"
+    elif crt_xml == "3":
+        inferred_forma = "REGULAR"
+
+    if sup:
+        if razao:
+            sup.razao_social = razao
+        if fantasia:
+            sup.nome_fantasia = fantasia
+        if ie:
+            sup.inscricao_estadual = ie
+        if crt_xml:
+            sup.crt = crt_xml
+        if logradouro:
+            sup.logradouro = logradouro
+        if numero:
+            sup.numero = numero
+        if complemento:
+            sup.complemento = complemento
+        if bairro:
+            sup.bairro = bairro
+        if cep:
+            sup.cep = cep
+        if mun_ibge:
+            sup.municipio_ibge = mun_ibge
+        if state_id:
+            sup.state_id = state_id
+        if municipality_id:
+            sup.municipality_id = municipality_id
+        if telefone:
+            sup.telefone = telefone
+        if inferred_forma and (not sup.forma_apuracao_ibscbs or sup.forma_apuracao_ibscbs == "PENDENTE_COMPROVACAO"):
+            sup.forma_apuracao_ibscbs = inferred_forma
+        db.commit()
+        db.refresh(sup)
+        return sup
+
+    if not razao:
+        razao = f"FORNECEDOR {cnpj_digits}"
+
+    sup = Supplier(
+        tenant_id=tenant_id,
+        company_id=resolved_company_id,
+        cnpj=cnpj_digits,
+        razao_social=razao,
+        nome_fantasia=fantasia,
+        inscricao_estadual=ie,
+        crt=crt_xml,
+        logradouro=logradouro,
+        numero=numero,
+        complemento=complemento,
+        bairro=bairro,
+        cep=cep,
+        municipio_ibge=mun_ibge,
+        state_id=state_id,
+        municipality_id=municipality_id,
+        telefone=telefone,
+        forma_apuracao_ibscbs=inferred_forma or "PENDENTE_COMPROVACAO",
+        active=True,
+    )
+    db.add(sup)
+    db.commit()
+    db.refresh(sup)
+    return sup
+
+
 async def enrich_customers_batch(
     db: Session,
     tenant_id: str,
@@ -273,3 +474,134 @@ async def enrich_customers_batch(
         "rate_limited": rate_limited,
         "errors": errors,
     }
+
+
+def upsert_supplier_from_xml(
+    db: Session,
+    tenant_id: str,
+    company_id: Optional[Any],
+    emit_data: Optional[Dict[str, Any]],
+) -> Optional[Supplier]:
+    """Create or update a Supplier from NF-e XML <emit> data, skipping own company CNPJs."""
+    if not emit_data or not isinstance(emit_data, dict):
+        return None
+
+    cnpj_digits = _only_digits(emit_data.get("cnpj"))
+    if len(cnpj_digits) != 14:
+        return None
+
+    from src.modules.companies.models import Company
+    from src.modules.catalog.models import City, State
+
+    # Skip if emitente is one of the tenant's own companies (nota de emissão própria / saída)
+    own_cnpjs = [
+        _only_digits(c[0])
+        for c in db.query(Company.cnpj).filter(Company.tenant_id == tenant_id).all()
+        if c[0]
+    ]
+    if cnpj_digits in own_cnpjs:
+        return None
+
+    resolved_company_id = company_id
+    if not resolved_company_id:
+        comp = db.query(Company).filter(Company.tenant_id == tenant_id).first()
+        resolved_company_id = comp.id if comp else None
+
+    q = db.query(Supplier).filter(Supplier.tenant_id == tenant_id, Supplier.cnpj == cnpj_digits)
+    if resolved_company_id:
+        sup = q.filter(Supplier.company_id == resolved_company_id).first() or q.first()
+    else:
+        sup = q.first()
+
+    uf_sigla = (emit_data.get("uf") or "").strip().upper() or None
+    mun_ibge = _only_digits(emit_data.get("municipio_ibge")) or None
+
+    state_id = None
+    if uf_sigla:
+        st = db.query(State).filter(State.sigla == uf_sigla).first()
+        if st:
+            state_id = st.id
+
+    municipality_id = None
+    if mun_ibge:
+        ct = db.query(City).filter(City.ibge_id == int(mun_ibge)).first() if mun_ibge.isdigit() else None
+        if ct:
+            municipality_id = ct.id
+
+    crt_xml = (emit_data.get("crt") or "").strip() or None
+    razao = (emit_data.get("razao_social") or "").strip().upper() or None
+    fantasia = (emit_data.get("nome_fantasia") or "").strip().upper() or None
+    ie = (emit_data.get("inscricao_estadual") or "").strip() or None
+    logradouro = (emit_data.get("logradouro") or "").strip().upper() or None
+    numero = (emit_data.get("numero") or "").strip().upper() or None
+    complemento = (emit_data.get("complemento") or "").strip().upper() or None
+    bairro = (emit_data.get("bairro") or "").strip().upper() or None
+    cep = _only_digits(emit_data.get("cep")) or None
+    telefone = _only_digits(emit_data.get("telefone")) or None
+
+    inferred_forma = None
+    if crt_xml in ("1", "2"):
+        inferred_forma = "SIMPLES_DAS"
+    elif crt_xml == "3":
+        inferred_forma = "REGULAR"
+
+    if sup:
+        if razao:
+            sup.razao_social = razao
+        if fantasia:
+            sup.nome_fantasia = fantasia
+        if ie:
+            sup.inscricao_estadual = ie
+        if crt_xml:
+            sup.crt = crt_xml
+        if logradouro:
+            sup.logradouro = logradouro
+        if numero:
+            sup.numero = numero
+        if complemento:
+            sup.complemento = complemento
+        if bairro:
+            sup.bairro = bairro
+        if cep:
+            sup.cep = cep
+        if mun_ibge:
+            sup.municipio_ibge = mun_ibge
+        if state_id:
+            sup.state_id = state_id
+        if municipality_id:
+            sup.municipality_id = municipality_id
+        if telefone:
+            sup.telefone = telefone
+        if inferred_forma and (not sup.forma_apuracao_ibscbs or sup.forma_apuracao_ibscbs == "PENDENTE_COMPROVACAO"):
+            sup.forma_apuracao_ibscbs = inferred_forma
+        db.commit()
+        db.refresh(sup)
+        return sup
+
+    if not razao:
+        razao = f"FORNECEDOR {cnpj_digits}"
+
+    sup = Supplier(
+        tenant_id=tenant_id,
+        company_id=resolved_company_id,
+        cnpj=cnpj_digits,
+        razao_social=razao,
+        nome_fantasia=fantasia,
+        inscricao_estadual=ie,
+        crt=crt_xml,
+        logradouro=logradouro,
+        numero=numero,
+        complemento=complemento,
+        bairro=bairro,
+        cep=cep,
+        municipio_ibge=mun_ibge,
+        state_id=state_id,
+        municipality_id=municipality_id,
+        telefone=telefone,
+        forma_apuracao_ibscbs=inferred_forma or "PENDENTE_COMPROVACAO",
+        active=True,
+    )
+    db.add(sup)
+    db.commit()
+    db.refresh(sup)
+    return sup

@@ -264,6 +264,7 @@ class NfeAnalysisService:
         user_id: Optional[str] = None,
         force_reprocess: bool = False,
         allow_event_without_invoice: bool = True,
+        company_id: Optional[UUID] = None,
     ) -> Dict[str, Any]:
         """
         Importa e armazena notas fiscais e eventos de cancelamento no banco de dados.
@@ -808,6 +809,11 @@ class NfeAnalysisService:
 
                 db.commit()
                 try:
+                    from src.modules.ibscbs.rfb_enrichment_service import upsert_supplier_from_xml
+                    upsert_supplier_from_xml(db, tenant_id, company_id, parsed.get("emit_data"))
+                except Exception:
+                    db.rollback()
+                try:
                     from src.modules.ibscbs.apuracao_service import sync_fiscal_document_to_assisted
                     sync_fiscal_document_to_assisted(db, doc, commit=True)
                 except Exception:
@@ -1289,6 +1295,7 @@ class NfeAnalysisService:
         file_name: str,
         user_id: Optional[str] = None,
         force_reprocess: bool = False,
+        company_id: Optional[UUID] = None,
     ) -> NfeAnalysis:
         file_hash = NfeAnalysisService.calculate_hash(xml_content)
         parsed = NFeXmlParser.parse_xml(xml_content)
@@ -1419,6 +1426,11 @@ class NfeAnalysisService:
             db.add(pay_obj)
 
         db.commit()
+        try:
+            from src.modules.ibscbs.rfb_enrichment_service import upsert_supplier_from_xml
+            upsert_supplier_from_xml(db, tenant_id, company_id, parsed.get("emit_data"))
+        except Exception:
+            db.rollback()
         try:
             from src.modules.ibscbs.apuracao_service import sync_fiscal_document_to_assisted
             sync_fiscal_document_to_assisted(db, doc, commit=True)

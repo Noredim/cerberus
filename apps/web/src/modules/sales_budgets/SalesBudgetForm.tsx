@@ -3832,56 +3832,7 @@ export function SalesBudgetForm() {
         </div>
       </div>
 
-      {/* Alerta em Tempo Real de Pendências de Saldo ERP (Stelmat) / Orçamento de Compra Válido */}
-      {stockValidation && stockValidation.pending_count > 0 && (
-        stockValidation.is_blocking !== false && !stockValidation.is_valid ? (
-          <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-4 text-xs text-rose-800 dark:text-rose-200 shadow-xs space-y-2">
-            <div className="flex items-center justify-between">
-              <div className="font-bold text-sm text-rose-700 dark:text-rose-300 flex items-center gap-2">
-                <span>⚠️ Pendência de Saldo ERP (Stelmat) / Orçamento de Compra ({stockValidation.pending_count} {stockValidation.pending_count === 1 ? 'produto pendente' : 'produtos pendentes'})</span>
-              </div>
-              <span className="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold uppercase">
-                Emissão de Proposta e Aprovação Bloqueadas
-              </span>
-            </div>
-            <p className="text-rose-700/90 dark:text-rose-200/90">
-              Esta equipe de venda utiliza apenas itens do ERP. Para liberar a impressão da proposta comercial e o envio para aprovação, todo equipamento sem saldo suficiente no estoque <strong>NOVOS da Stelmat</strong> deve possuir um <strong>Orçamento de Compra vinculado ao produto com data de validade vigente</strong>:
-            </p>
-            <ul className="space-y-1 pl-4 list-disc">
-              {stockValidation.pending_products.map((pp: any) => (
-                <li key={pp.product_id}>
-                  <strong>{pp.codigo}{pp.cod_produto_erp ? ` (ERP #${pp.cod_produto_erp})` : ''} — {pp.nome}</strong>
-                  {pp.origens?.length > 0 && <span className="text-rose-600 dark:text-rose-300 font-semibold"> [{pp.origens.join(', ')}]</span>}:{' '}
-                  <span>{pp.motivo}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        ) : (
-          <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 text-xs text-amber-900 dark:text-amber-200 shadow-xs space-y-2">
-            <div className="flex items-center justify-between">
-              <div className="font-bold text-sm text-amber-800 dark:text-amber-300 flex items-center gap-2">
-                <span>ℹ️ Aviso Informativo de Saldo ERP / Orçamento de Compra ({stockValidation.pending_count} {stockValidation.pending_count === 1 ? 'produto sem saldo/cotação vigente' : 'produtos sem saldo/cotação vigente'})</span>
-              </div>
-              <span className="px-2 py-0.5 rounded bg-amber-600 text-white text-[10px] font-bold uppercase">
-                Apenas Informativo — Emissão e Aprovação Liberadas
-              </span>
-            </div>
-            <p className="text-amber-800/90 dark:text-amber-200/90">
-              A equipe de venda selecionada não restringe itens apenas ao ERP. Os produtos abaixo não possuem saldo suficiente no estoque <strong>NOVOS da Stelmat</strong> ou Orçamento de Compra vigente, mas a emissão da proposta e o envio para aprovação estão liberados:
-            </p>
-            <ul className="space-y-1 pl-4 list-disc">
-              {stockValidation.pending_products.map((pp: any) => (
-                <li key={pp.product_id}>
-                  <strong>{pp.codigo}{pp.cod_produto_erp ? ` (ERP #${pp.cod_produto_erp})` : ''} — {pp.nome}</strong>
-                  {pp.origens?.length > 0 && <span className="text-amber-700 dark:text-amber-300 font-semibold"> [{pp.origens.join(', ')}]</span>}:{' '}
-                  <span>{pp.motivo}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )
-      )}
+      {/* Alerta em Tempo Real de Pendências de Saldo ERP / Orçamento de Compra ocultado conforme solicitado */}
 
       {/* Workflow Visual Timeline */}
       {isEditing && (() => {

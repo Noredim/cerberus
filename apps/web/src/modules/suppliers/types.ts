@@ -13,6 +13,8 @@ export interface Supplier {
     municipality_id?: string;
     state_id?: string;
     active: boolean;
+    crt?: string | null;
+    forma_apuracao_ibscbs?: string | null;
     simples_optante?: boolean | null;
     simples_data_opcao?: string | null;
     simples_data_exclusao?: string | null;
@@ -26,6 +28,7 @@ export interface Supplier {
     data_situacao_especial?: string | null;
     efr?: string | null;
     rfb_ultima_atualizacao?: string | null;
+    ultima_atualizacao?: string | null;
     created_at: string;
     updated_at: string;
 }
