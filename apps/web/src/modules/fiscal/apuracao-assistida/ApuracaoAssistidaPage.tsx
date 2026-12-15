@@ -579,8 +579,14 @@ export const ApuracaoAssistidaPage: React.FC = () => {
                             {d.perspectiva === 'VENDA' ? 'Inaplicável' : (d.perfil_tributario_codigo || 'NAO_INFORMADO')}
                           </span>
                         </td>
-                        <td className="p-3 text-right font-mono">{fmtBRL(d.cerberus_cbs)}</td>
-                        <td className="p-3 text-right font-mono">{fmtBRL(d.cerberus_ibs)}</td>
+                        <td className="p-3 text-right font-mono">
+                          <div>{fmtBRL(d.cerberus_cbs)}</div>
+                          <div className="text-[10px] text-text-muted">XML: {fmtBRL(d.xml_cbs)}</div>
+                        </td>
+                        <td className="p-3 text-right font-mono">
+                          <div>{fmtBRL(d.cerberus_ibs)}</div>
+                          <div className="text-[10px] text-text-muted">XML: {fmtBRL(d.xml_ibs)}</div>
+                        </td>
                         <td className="p-3 space-y-1">
                           <div className="text-[10px]"><strong>CBS:</strong> {d.cbs_situacao_oficial}</div>
                           <div className="text-[10px]"><strong>IBS:</strong> {d.ibs_situacao_oficial}</div>
