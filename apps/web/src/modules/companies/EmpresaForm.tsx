@@ -1143,6 +1143,69 @@ const EmpresaForm: React.FC = () => {
                                         </div>
 
 
+                                        <div className="pt-6 mt-4 border-t border-border-subtle space-y-4">
+                                            <div>
+                                                <h3 className="text-base font-bold text-text-primary">Perfil IBS / CBS (Reforma Tributária — LC 214/2025)</h3>
+                                                <p className="text-xs text-text-muted">Enquadramento da empresa para apuração de IBS/CBS e código IBGE do estabelecimento.</p>
+                                            </div>
+                                            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                                                <div className="space-y-1.5">
+                                                    <label className="text-xs font-bold text-text-muted uppercase tracking-wider">Regime de Apuração IBS/CBS</label>
+                                                    <select
+                                                        value={id ? (formData.tax_profiles?.find((p: any) => p.vigencia_fim === null)?.regime_apuracao_ibscbs || 'REGULAR') : (formData.initial_tax_profile.regime_apuracao_ibscbs || 'REGULAR')}
+                                                        onChange={e => {
+                                                            if (id) return;
+                                                            setFormData({
+                                                                ...formData,
+                                                                initial_tax_profile: { ...formData.initial_tax_profile, regime_apuracao_ibscbs: e.target.value }
+                                                            });
+                                                        }}
+                                                        disabled={!!id}
+                                                        className="w-full bg-bg-deep border border-border-subtle rounded-md py-2 px-3 outline-none focus:border-brand-primary text-sm disabled:opacity-70"
+                                                    >
+                                                        <option value="REGULAR">Regime Regular (IBS/CBS)</option>
+                                                        <option value="SIMPLES_DAS">Simples Nacional no DAS</option>
+                                                        <option value="SIMPLES_OPCAO_REGULAR">Simples c/ Opção Regime Regular</option>
+                                                        <option value="NAO_CONTRIBUINTE">Não Contribuinte</option>
+                                                    </select>
+                                                </div>
+                                                <div className="space-y-1.5">
+                                                    <label className="text-xs font-bold text-text-muted uppercase tracking-wider">Município IBGE</label>
+                                                    <input
+                                                        type="text"
+                                                        value={id ? (formData.tax_profiles?.find((p: any) => p.vigencia_fim === null)?.municipio_ibge || '') : (formData.initial_tax_profile.municipio_ibge || '')}
+                                                        onChange={e => {
+                                                            if (id) return;
+                                                            setFormData({
+                                                                ...formData,
+                                                                initial_tax_profile: { ...formData.initial_tax_profile, municipio_ibge: e.target.value }
+                                                            });
+                                                        }}
+                                                        disabled={!!id}
+                                                        placeholder="Ex.: 5103403"
+                                                        className="w-full bg-bg-deep border border-border-subtle rounded-md py-2 px-3 outline-none focus:border-brand-primary text-sm disabled:opacity-70 font-mono"
+                                                    />
+                                                </div>
+                                                <div className="space-y-1.5">
+                                                    <label className="text-xs font-bold text-text-muted uppercase tracking-wider">CNPJ Matriz (Vínculo)</label>
+                                                    <input
+                                                        type="text"
+                                                        value={id ? (formData.tax_profiles?.find((p: any) => p.vigencia_fim === null)?.cnpj_matriz_vinculo || '') : (formData.initial_tax_profile.cnpj_matriz_vinculo || '')}
+                                                        onChange={e => {
+                                                            if (id) return;
+                                                            setFormData({
+                                                                ...formData,
+                                                                initial_tax_profile: { ...formData.initial_tax_profile, cnpj_matriz_vinculo: e.target.value }
+                                                            });
+                                                        }}
+                                                        disabled={!!id}
+                                                        placeholder="Opcional (se filial)"
+                                                        className="w-full bg-bg-deep border border-border-subtle rounded-md py-2 px-3 outline-none focus:border-brand-primary text-sm disabled:opacity-70 font-mono"
+                                                    />
+                                                </div>
+                                            </div>
+                                        </div>
+
                                         <div className="mt-8 pt-8 border-t border-border-subtle">
                                             <div className="flex flex-col gap-2 mb-6">
                                                 <h2 className="text-xl font-bold text-text-primary">Benefícios Fiscais Habilitados</h2>

@@ -24,14 +24,21 @@ const KitAnalyticReport: React.FC = () => {
         const fetchPolicies = async () => {
             if (!activeCompanyId) return;
             try {
-                const response = await api.get('/companies/commercial-policies/me');
-                setPolicies(response.data);
+                const firstTeam = kitData?.sales_teams?.[0];
+                const targetTeamId =
+                    kitData?.sales_team_id ||
+                    (typeof firstTeam === 'string' ? firstTeam : firstTeam?.sales_team_id || firstTeam?.id);
+                const policyUrl = targetTeamId
+                    ? `/companies/commercial-policies/me?sales_team_id=${targetTeamId}`
+                    : '/companies/commercial-policies/me';
+                const response = await api.get(policyUrl);
+                setPolicies((response.data || []).filter((p: any) => p.ativo !== false));
             } catch (err) {
                 console.error("Erro ao buscar politicas", err);
             }
         };
         fetchPolicies();
-    }, [activeCompanyId]);
+    }, [activeCompanyId, kitData?.sales_team_id, kitData?.sales_teams]);
 
     // Fetch available kits for dropdown
     useEffect(() => {

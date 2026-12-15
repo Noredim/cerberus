@@ -456,6 +456,51 @@ const SupplierForm: React.FC = () => {
                                                 ))}
                                             </select>
                                         </div>
+
+                                        <div className="md:col-span-2 pt-4 mt-2 border-t border-border-subtle space-y-4">
+                                            <div>
+                                                <h3 className="text-sm font-bold text-text-primary">Perfil Fiscal IBS / CBS (LC 214/2025)</h3>
+                                                <p className="text-xs text-text-muted">Apuração do fornecedor para previsão e conferência de crédito na compra.</p>
+                                            </div>
+                                            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                                                <div className="space-y-1.5">
+                                                    <label className="text-xs font-bold text-text-muted uppercase tracking-wider">Apuração IBS/CBS</label>
+                                                    <select
+                                                        value={(formData as any).forma_apuracao_ibscbs || 'PENDENTE_COMPROVACAO'}
+                                                        onChange={e => setFormData({ ...formData, forma_apuracao_ibscbs: e.target.value } as any)}
+                                                        className="w-full bg-bg-deep border border-border-subtle rounded-md py-2 px-3 outline-none focus:border-brand-primary text-sm"
+                                                    >
+                                                        <option value="PENDENTE_COMPROVACAO">Pendente de Comprovação</option>
+                                                        <option value="REGULAR">Regime Regular</option>
+                                                        <option value="SIMPLES_DAS">Simples Nacional no DAS</option>
+                                                        <option value="SIMPLES_OPCAO_REGULAR">Simples c/ Opção Regular</option>
+                                                        <option value="MEI">MEI</option>
+                                                        <option value="NAO_CONTRIBUINTE">Não Contribuinte</option>
+                                                        <option value="EXTERIOR_ESPECIFICO">Exterior / Regime Específico</option>
+                                                    </select>
+                                                </div>
+                                                <div className="space-y-1.5">
+                                                    <label className="text-xs font-bold text-text-muted uppercase tracking-wider">CRT / Semestre Opção</label>
+                                                    <input
+                                                        type="text"
+                                                        value={(formData as any).semestre_opcao_regular || ''}
+                                                        onChange={e => setFormData({ ...formData, semestre_opcao_regular: e.target.value } as any)}
+                                                        placeholder="Ex.: 2027-S1"
+                                                        className="w-full bg-bg-deep border border-border-subtle rounded-md py-2 px-3 outline-none focus:border-brand-primary text-sm font-mono"
+                                                    />
+                                                </div>
+                                                <div className="space-y-1.5">
+                                                    <label className="text-xs font-bold text-text-muted uppercase tracking-wider">Município IBGE</label>
+                                                    <input
+                                                        type="text"
+                                                        value={(formData as any).municipio_ibge || ''}
+                                                        onChange={e => setFormData({ ...formData, municipio_ibge: e.target.value } as any)}
+                                                        placeholder="7 dígitos IBGE"
+                                                        className="w-full bg-bg-deep border border-border-subtle rounded-md py-2 px-3 outline-none focus:border-brand-primary text-sm font-mono"
+                                                    />
+                                                </div>
+                                            </div>
+                                        </div>
                                     </div>
                                 </motion.div>
                             )}

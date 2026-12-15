@@ -70,4 +70,12 @@ export const warsLabApi = {
     });
     return res.data;
   },
+  testConnection: async (payload?: {
+    outbound_return_url?: string;
+    outbound_key?: string;
+    outbound_token?: string;
+  }) => {
+    const res = await api.post('/integrations/wars-lab/config/test-connection', payload || {});
+    return res.data;
+  },
 };

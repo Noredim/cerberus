@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, Boolean, DateTime, ForeignKey, Text, JSON
+from sqlalchemy import Column, String, Boolean, DateTime, Date, ForeignKey, Text, JSON
 from sqlalchemy.orm import relationship
 from src.core.base import Base
 from datetime import datetime
@@ -31,6 +31,18 @@ class Supplier(Base):
     # Relacionamentos com catálogo
     municipality_id = Column(String, ForeignKey("cities.id"))
     state_id = Column(String, ForeignKey("states.id"))
+
+    # Perfil Fiscal e IBS/CBS (LC 214/2025)
+    crt = Column(String(5), nullable=True)
+    inscricao_estadual = Column(String(50), nullable=True)
+    municipio_ibge = Column(String(10), nullable=True)
+    contribuinte_ibscbs = Column(Boolean, default=False)
+    forma_apuracao_ibscbs = Column(String(40), default="PENDENTE_COMPROVACAO")
+    status_comprovacao_ibscbs = Column(String(30), default="PENDENTE_COMPROVACAO")
+    semestre_opcao_regular = Column(String(10), nullable=True)
+    fonte_confirmacao_ibscbs = Column(String(100), nullable=True)
+    data_consulta_ibscbs = Column(DateTime(timezone=True), nullable=True)
+    cnpj_matriz_vinculo = Column(String(20), nullable=True)
     
     # Status e Auditoria
     active = Column(Boolean, default=True)
@@ -40,7 +52,32 @@ class Supplier(Base):
     # Relationships
     city = relationship("City")
     state = relationship("State")
+    tax_profiles = relationship("SupplierTaxProfile", back_populates="supplier", cascade="all, delete-orphan")
 
     @property
     def uf(self):
         return self.state.sigla if self.state else None
+
+
+class SupplierTaxProfile(Base):
+    """Histórico do perfil fiscal do fornecedor por vigência (LC 214/2025)."""
+    __tablename__ = "supplier_tax_profiles"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id = Column(String, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)
+    supplier_id = Column(String, ForeignKey("suppliers.id", ondelete="CASCADE"), nullable=False, index=True)
+
+    vigencia_inicio = Column(Date, nullable=False)
+    vigencia_fim = Column(Date, nullable=True)
+    crt = Column(String(5), nullable=True)
+    regime_geral = Column(String(40), nullable=False, default="REGULAR")
+    contribuinte_ibscbs = Column(Boolean, default=False)
+    forma_apuracao_ibscbs = Column(String(40), nullable=False, default="PENDENTE_COMPROVACAO")
+    semestre_opcao_regular = Column(String(10), nullable=True)
+    status_comprovacao = Column(String(30), nullable=False, default="PENDENTE_COMPROVACAO")
+    fonte_confirmacao = Column(String(100), nullable=True)
+    data_consulta = Column(DateTime(timezone=True), nullable=True)
+    observacoes = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    supplier = relationship("Supplier", back_populates="tax_profiles")

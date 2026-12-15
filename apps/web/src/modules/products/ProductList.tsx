@@ -94,6 +94,24 @@ const ProductList: React.FC = () => {
         }
     };
 
+    const [reclassifyingIbsCbs, setReclassifyingIbsCbs] = useState(false);
+    const [ibsCbsBatchResult, setIbsCbsBatchResult] = useState<any>(null);
+
+    const handleReclassifyIbsCbs = async () => {
+        if (!activeCompanyId || reclassifyingIbsCbs) return;
+        setReclassifyingIbsCbs(true);
+        try {
+            const res = await productApi.reclassifyIbsCbsBatch();
+            setIbsCbsBatchResult(res);
+            await fetchProducts();
+        } catch (err: any) {
+            const msg = err.response?.data?.detail || err.message || 'Falha ao atualizar classificação CBS/IBS.';
+            alert(`Erro ao atualizar classificação CBS/IBS:\n${msg}`);
+        } finally {
+            setReclassifyingIbsCbs(false);
+        }
+    };
+
     useEffect(() => {
         fetchErpSummary();
     }, [fetchErpSummary]);
@@ -184,6 +202,16 @@ const ProductList: React.FC = () => {
                     </button>
                     <button
                         type="button"
+                        onClick={handleReclassifyIbsCbs}
+                        disabled={reclassifyingIbsCbs || !activeCompanyId}
+                        className="flex items-center gap-2 bg-teal-600/10 border border-teal-500/30 text-teal-700 dark:text-teal-300 hover:bg-teal-600/20 disabled:opacity-50 px-4 py-2 rounded-md font-semibold transition-colors min-h-[40px] cursor-pointer shadow-xs text-sm"
+                        title="Atualiza NCM do Inside ERP e aplica classificação CBS/IBS pela Matriz Fiscal"
+                    >
+                        <RefreshCw className={`w-4 h-4 ${reclassifyingIbsCbs ? 'animate-spin' : ''}`} />
+                        {reclassifyingIbsCbs ? 'Classificando CBS/IBS...' : 'Atualizar CBS/IBS (NCM Inside)'}
+                    </button>
+                    <button
+                        type="button"
                         onClick={() => setShowCorrelationModal(true)}
                         className="flex items-center gap-2 bg-cyan-600/10 border border-cyan-500/30 text-cyan-600 dark:text-cyan-400 hover:bg-cyan-600/20 px-4 py-2 rounded-md font-semibold transition-colors min-h-[40px] cursor-pointer shadow-xs text-sm"
                     >
@@ -199,6 +227,83 @@ const ProductList: React.FC = () => {
                     </button>
                 </div>
             </header>
+
+            {ibsCbsBatchResult && (
+                <div className="mb-4 p-4 rounded-lg border border-teal-500/30 bg-teal-500/5 space-y-2">
+                    <div className="flex items-center justify-between">
+                        <span className="text-sm font-bold text-teal-700 dark:text-teal-300">
+                            Resumo da Classificação CBS / IBS (via NCM Inside + Matriz Fiscal)
+                        </span>
+                        <button
+                            type="button"
+                            onClick={() => setIbsCbsBatchResult(null)}
+                            className="text-xs text-text-muted hover:text-text-primary cursor-pointer"
+                        >
+                            Fechar
+                        </button>
+                    </div>
+                    <div className="grid grid-cols-2 md:grid-cols-6 gap-2 text-xs">
+                        <div className="bg-surface p-2 rounded border border-border-subtle">
+                            <span className="block text-text-muted">Analisados</span>
+                            <strong>{ibsCbsBatchResult.total_analisados}</strong>
+                        </div>
+                        <div className="bg-surface p-2 rounded border border-border-subtle">
+                            <span className="block text-text-muted">Validados (Base RFB)</span>
+                            <strong className="text-emerald-600">{ibsCbsBatchResult.validados_rfb ?? 0}</strong>
+                        </div>
+                        <div className="bg-surface p-2 rounded border border-border-subtle">
+                            <span className="block text-text-muted">Já Validados</span>
+                            <strong>{ibsCbsBatchResult.ja_validados ?? 0}</strong>
+                        </div>
+                        <div className="bg-surface p-2 rounded border border-border-subtle">
+                            <span className="block text-text-muted">NCM Inválido (RFB)</span>
+                            <strong className="text-rose-600">{ibsCbsBatchResult.ncm_invalidos_rfb ?? 0}</strong>
+                        </div>
+                        <div className="bg-surface p-2 rounded border border-border-subtle">
+                            <span className="block text-text-muted">Sem NCM/NBS</span>
+                            <strong className="text-amber-600">{ibsCbsBatchResult.sem_ncm_nbs}</strong>
+                        </div>
+                        <div className="bg-surface p-2 rounded border border-border-subtle">
+                            <span className="block text-text-muted">Com Saldo e Sem NCM</span>
+                            <strong className="text-orange-600">{ibsCbsBatchResult.com_saldo_sem_ncm ?? 0}</strong>
+                        </div>
+                    </div>
+                    {(ibsCbsBatchResult.pendencias?.length > 0 || ibsCbsBatchResult.pendencias_saldo_sem_ncm?.length > 0) && (
+                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 pt-2 text-xs">
+                            {ibsCbsBatchResult.pendencias?.length > 0 && (
+                                <div className="bg-surface p-2.5 rounded border border-rose-500/30 max-h-44 overflow-y-auto">
+                                    <div className="font-bold text-rose-600 mb-1.5">
+                                        NCMs não encontrados na Base RFB ({ibsCbsBatchResult.ncm_invalidos_rfb})
+                                    </div>
+                                    <ul className="space-y-1">
+                                        {ibsCbsBatchResult.pendencias.map((p: any) => (
+                                            <li key={p.product_id} className="flex justify-between gap-2 border-b border-border-subtle/50 pb-1">
+                                                <span className="truncate"><strong>{p.codigo}</strong> — {p.nome}</span>
+                                                <span className="font-mono text-rose-600 shrink-0">{p.ncm_codigo}</span>
+                                            </li>
+                                        ))}
+                                    </ul>
+                                </div>
+                            )}
+                            {ibsCbsBatchResult.pendencias_saldo_sem_ncm?.length > 0 && (
+                                <div className="bg-surface p-2.5 rounded border border-amber-500/30 max-h-44 overflow-y-auto">
+                                    <div className="font-bold text-amber-600 mb-1.5">
+                                        Prioridade: Com Saldo em Estoque e Sem NCM ({ibsCbsBatchResult.com_saldo_sem_ncm})
+                                    </div>
+                                    <ul className="space-y-1">
+                                        {ibsCbsBatchResult.pendencias_saldo_sem_ncm.map((p: any) => (
+                                            <li key={p.product_id} className="flex justify-between gap-2 border-b border-border-subtle/50 pb-1">
+                                                <span className="truncate"><strong>{p.codigo}</strong> (ERP {p.codigo_service || '-'}) — {p.nome}</span>
+                                                <span className="font-mono text-amber-600 shrink-0">Saldo: {p.saldo}</span>
+                                            </li>
+                                        ))}
+                                    </ul>
+                                </div>
+                            )}
+                        </div>
+                    )}
+                </div>
+            )}
 
             <div className="bg-surface rounded-lg border border-border-subtle shadow-sm flex flex-col">
                 <div className="p-5 border-b border-border-subtle flex flex-col md:flex-row md:items-center justify-between bg-surface gap-4">

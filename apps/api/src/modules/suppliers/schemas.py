@@ -30,6 +30,15 @@ class SupplierBase(BaseModel):
     bairro: Optional[str] = None
     municipality_id: Optional[str] = None
     state_id: Optional[str] = None
+    crt: Optional[str] = None
+    inscricao_estadual: Optional[str] = None
+    municipio_ibge: Optional[str] = None
+    contribuinte_ibscbs: Optional[bool] = False
+    forma_apuracao_ibscbs: Optional[str] = "PENDENTE_COMPROVACAO"
+    status_comprovacao_ibscbs: Optional[str] = "PENDENTE_COMPROVACAO"
+    semestre_opcao_regular: Optional[str] = None
+    fonte_confirmacao_ibscbs: Optional[str] = None
+    cnpj_matriz_vinculo: Optional[str] = None
 
     @model_validator(mode='before')
     @classmethod
@@ -61,6 +70,15 @@ class SupplierUpdate(BaseModel):
     bairro: Optional[str] = None
     municipality_id: Optional[str] = None
     state_id: Optional[str] = None
+    crt: Optional[str] = None
+    inscricao_estadual: Optional[str] = None
+    municipio_ibge: Optional[str] = None
+    contribuinte_ibscbs: Optional[bool] = None
+    forma_apuracao_ibscbs: Optional[str] = None
+    status_comprovacao_ibscbs: Optional[str] = None
+    semestre_opcao_regular: Optional[str] = None
+    fonte_confirmacao_ibscbs: Optional[str] = None
+    cnpj_matriz_vinculo: Optional[str] = None
     active: Optional[bool] = None
 
     @model_validator(mode='before')
@@ -77,6 +95,7 @@ class SupplierOut(SupplierBase):
     id: str # Using str to match model's primary key type (which is UUID-based but stored as String)
     tenant_id: str
     active: bool
+    data_consulta_ibscbs: Optional[datetime] = None
     created_at: datetime
     updated_at: datetime
     

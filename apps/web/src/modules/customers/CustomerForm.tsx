@@ -567,6 +567,52 @@ const CustomerForm: React.FC = () => {
                                                 ))}
                                             </select>
                                         </div>
+
+                                        <div className="md:col-span-2 pt-4 mt-2 border-t border-border-subtle space-y-4">
+                                            <div>
+                                                <h3 className="text-sm font-bold text-text-primary">Perfil Fiscal IBS / CBS (LC 214/2025)</h3>
+                                                <p className="text-xs text-text-muted">Dados cadastrais para destinação, compras governamentais (arts. 472/473) e alíquota zero (art. 144, II).</p>
+                                            </div>
+                                            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                                                <div className="space-y-1.5">
+                                                    <label className="text-xs font-bold text-text-muted uppercase tracking-wider">Município IBGE</label>
+                                                    <input
+                                                        type="text"
+                                                        value={(formData as any).municipio_ibge || ''}
+                                                        onChange={e => setFormData({ ...formData, municipio_ibge: e.target.value } as any)}
+                                                        placeholder="7 dígitos IBGE"
+                                                        className="w-full bg-bg-deep border border-border-subtle rounded-md py-2 px-3 outline-none focus:border-brand-primary text-sm font-mono"
+                                                    />
+                                                </div>
+                                                <div className="space-y-1.5">
+                                                    <label className="text-xs font-bold text-text-muted uppercase tracking-wider">Esfera Ente Público</label>
+                                                    <select
+                                                        value={(formData as any).esfera_ente_publico || ''}
+                                                        onChange={e => setFormData({ ...formData, esfera_ente_publico: e.target.value } as any)}
+                                                        className="w-full bg-bg-deep border border-border-subtle rounded-md py-2 px-3 outline-none focus:border-brand-primary text-sm"
+                                                    >
+                                                        <option value="">Não aplicável (Privado)</option>
+                                                        <option value="MUNICIPAL">Município</option>
+                                                        <option value="ESTADUAL">Estado</option>
+                                                        <option value="DF">Distrito Federal</option>
+                                                        <option value="UNIAO">União</option>
+                                                        <option value="CONSORCIO_PUBLICO">Consórcio Público</option>
+                                                        <option value="EMPRESA_PUBLICA_SEM">Empresa Pública / Soc. Ec. Mista</option>
+                                                    </select>
+                                                </div>
+                                                <div className="space-y-1.5 flex items-end pb-1">
+                                                    <label className="flex items-center gap-2 text-xs font-semibold text-text-primary cursor-pointer">
+                                                        <input
+                                                            type="checkbox"
+                                                            checked={Boolean((formData as any).elegivel_art_144_ii)}
+                                                            onChange={e => setFormData({ ...formData, elegivel_art_144_ii: e.target.checked } as any)}
+                                                            className="w-4 h-4 rounded border-border-subtle text-brand-primary"
+                                                        />
+                                                        Elegível Art. 144, II (CEBAS / SUS)
+                                                    </label>
+                                                </div>
+                                            </div>
+                                        </div>
                                     </div>
                                 </motion.div>
                             )}

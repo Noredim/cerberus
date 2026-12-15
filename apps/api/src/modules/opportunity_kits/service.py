@@ -516,6 +516,15 @@ class OpportunityKitService:
         item_summaries = []
         total_imposto_itens_venda = Decimal("0.0")
         credito_icms_compra_total = Decimal("0.0")
+        # Informativo para Comodato/Locação (venda simulada e margem dos equipamentos do Bloco 4)
+        info_venda_equip_bloco4 = Decimal("0.0")
+        info_impostos_venda_equip_bloco4 = Decimal("0.0")
+        info_pis_equip_bloco4 = Decimal("0.0")
+        info_cofins_equip_bloco4 = Decimal("0.0")
+        info_csll_equip_bloco4 = Decimal("0.0")
+        info_irpj_equip_bloco4 = Decimal("0.0")
+        info_icms_equip_bloco4 = Decimal("0.0")
+        info_iss_equip_bloco4 = Decimal("0.0")
 
         # Consolida a quantidade de cada produto demandada neste Kit (quantidade_no_kit * quantidade_kits * quantity_multiplier)
         kit_product_demand: dict = {}
@@ -686,6 +695,39 @@ class OpportunityKitService:
                     fator_item = Decimal(getattr(kit, 'fator_margem_servicos_produtos', 1) or 1)
                     venda_unitario_item = custo_base_unitario_item * fator_item
                     venda_total_item = (custo_base_unitario_item * Decimal(str(item.quantidade_no_kit or 1))) * fator_item
+
+                # Informativo: simula venda e impostos de venda sobre o item do Bloco 4 (sem alterar cálculo do Comodato/Locação)
+                aliq_pis_val = Decimal(str(kit.aliq_pis or 0)) / Decimal(100.0)
+                aliq_cofins_val = Decimal(str(kit.aliq_cofins or 0)) / Decimal(100.0)
+                aliq_csll_val = Decimal(str(kit.aliq_csll or 0)) / Decimal(100.0)
+                aliq_irpj_val = Decimal(str(kit.aliq_irpj or 0)) / Decimal(100.0)
+                aliq_iss_val = Decimal(str(kit.aliq_iss or 0)) / Decimal(100.0)
+                aliq_icms_val = effective_aliq_icms / Decimal(100.0)
+
+                if tipo_produto in ["SERVICO", "LICENCA"]:
+                    fator_info_item = Decimal(getattr(kit, 'fator_margem_servicos_produtos', 1) or 1)
+                    perc_icms_info = Decimal("0.0")
+                    perc_iss_info = aliq_iss_val
+                else:
+                    fator_info_item = fator_margem
+                    perc_iss_info = Decimal("0.0")
+                    perc_icms_info = aliq_icms_val
+                    perfil_st_ativo = info.get("perfil_st_ativo", True) if isinstance(info, dict) else True
+                    is_intrastate_info = info.get("is_intrastate", True) if isinstance(info, dict) else True
+                    tem_st_info = info.get("tem_st", False) if isinstance(info, dict) else False
+                    if is_intrastate_info or (tem_st_info and perfil_st_ativo and not force_12_icms):
+                        perc_icms_info = Decimal("0.0")
+
+                venda_info_item = custo_total_item_no_kit * fator_info_item
+                imposto_info_item = venda_info_item * (aliq_pis_val + aliq_cofins_val + aliq_csll_val + aliq_irpj_val + perc_icms_info + perc_iss_info)
+                info_venda_equip_bloco4 += venda_info_item
+                info_impostos_venda_equip_bloco4 += imposto_info_item
+                info_pis_equip_bloco4 += venda_info_item * aliq_pis_val
+                info_cofins_equip_bloco4 += venda_info_item * aliq_cofins_val
+                info_csll_equip_bloco4 += venda_info_item * aliq_csll_val
+                info_irpj_equip_bloco4 += venda_info_item * aliq_irpj_val
+                info_icms_equip_bloco4 += venda_info_item * perc_icms_info
+                info_iss_equip_bloco4 += venda_info_item * perc_iss_info
             
             # Additional detailed kit item metrics
             frete_venda_item = venda_total_item * perc_frete_venda
@@ -965,7 +1007,7 @@ class OpportunityKitService:
             valor_base_final = valor_parcela_locacao + manutencao_mensal + venda_unit_monitoramento
             perc_despesas_adm_locacao = Decimal(getattr(kit, 'perc_despesas_adm', 0) or 0) / Decimal(100.0)
             valor_despesas_adm_locacao = valor_base_final * perc_despesas_adm_locacao
-            custo_total_mensal_kit = custo_operacional_mensal_kit + Decimal(str(vlt_manut)) + custo_monitoramento_unitario
+            custo_total_mensal_kit = custo_operacional_mensal_kit + custo_monitoramento_unitario + custo_mensal_bloco_7
 
             # --- SERVICE COMMISSION & DSR / FGTS RESOLUTION ---
             if valor_destinado_comissao_servicos > 0:
@@ -1378,6 +1420,7 @@ class OpportunityKitService:
                 "roi_equipamento_meses": round(roi_equipamento_meses, 2), # type: ignore
                 "investimento_total": round(investimento_total, 2), # type: ignore
                 "roi_denominador": round(roi_denominador, 2), # type: ignore
+                "margem_lucro_mensal_pos_payback": round((roi_denominador / valor_mensal_kit) * Decimal(100.0), 2) if valor_mensal_kit > 0 else Decimal("0.00"), # type: ignore
                 "imposto_equip_loc": round(locals().get("imposto_equip_loc", Decimal("0.0")), 2), # type: ignore
                 "credito_icms_compra_total": round(credito_icms_compra_total, 2), # type: ignore
                 # New granular fields
@@ -1412,6 +1455,17 @@ class OpportunityKitService:
                 "vlt_despesa_operacional": round(locals().get("vlt_despesa_operacional", Decimal("0.0")), 2),
                 "custo_equip_total_calc": round(custo_equip_total_calc, 2), # type: ignore
                 "custo_manut_total_calc": round(custo_manut_total_calc, 2), # type: ignore
+                # Informativo (Bloco 4 - Comodato/Locação, sem interferir no cálculo do contrato)
+                "info_venda_equip_bloco4": round(info_venda_equip_bloco4, 2), # type: ignore
+                "info_impostos_venda_equip_bloco4": round(info_impostos_venda_equip_bloco4, 2), # type: ignore
+                "info_lucro_equip_bloco4": round(info_venda_equip_bloco4 - custo_aquisicao_kit - info_impostos_venda_equip_bloco4 + credito_icms_compra_total, 2), # type: ignore
+                "info_margem_equip_bloco4": round(((info_venda_equip_bloco4 - custo_aquisicao_kit - info_impostos_venda_equip_bloco4 + credito_icms_compra_total) / info_venda_equip_bloco4 * Decimal(100.0)) if info_venda_equip_bloco4 > 0 else Decimal("0.0"), 2), # type: ignore
+                "info_pis_equip_bloco4": round(info_pis_equip_bloco4, 2), # type: ignore
+                "info_cofins_equip_bloco4": round(info_cofins_equip_bloco4, 2), # type: ignore
+                "info_csll_equip_bloco4": round(info_csll_equip_bloco4, 2), # type: ignore
+                "info_irpj_equip_bloco4": round(info_irpj_equip_bloco4, 2), # type: ignore
+                "info_icms_equip_bloco4": round(info_icms_equip_bloco4, 2), # type: ignore
+                "info_iss_equip_bloco4": round(info_iss_equip_bloco4, 2), # type: ignore
             },
             "item_summaries": item_summaries,
             "cost_summaries": cost_summaries

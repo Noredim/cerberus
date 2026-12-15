@@ -2200,9 +2200,22 @@ export const OpportunityKitForm = ({
             const custoMonitoramentoUnitario = financials?.summary?.custo_monitoramento_unitario || 0;
             const custoOperacionalMensalKit = financials?.summary?.custo_operacional_mensal_kit || 0;
             const custoMensalBloco7 = financials?.summary?.custo_mensal_bloco_7 || 0;
+            const custoMensalTotalKit = financials?.summary?.custo_total_mensal_kit ?? (custoOperacionalMensalKit + custoMensalBloco7 + custoMonitoramentoUnitario);
+            const infoVendaEquipBloco4 = financials?.summary?.info_venda_equip_bloco4 ?? valorVendaEquipamento;
+            const infoImpostosEquipBloco4 = financials?.summary?.info_impostos_venda_equip_bloco4 ?? 0;
+            const infoLucroEquipBloco4 = financials?.summary?.info_lucro_equip_bloco4 ?? (infoVendaEquipBloco4 - custoAq - infoImpostosEquipBloco4);
+            const infoMargemEquipBloco4 = financials?.summary?.info_margem_equip_bloco4 ?? (infoVendaEquipBloco4 > 0 ? (infoLucroEquipBloco4 / infoVendaEquipBloco4) * 100 : 0);
+            const infoPisEquipBloco4 = financials?.summary?.info_pis_equip_bloco4 || 0;
+            const infoCofinsEquipBloco4 = financials?.summary?.info_cofins_equip_bloco4 || 0;
+            const infoCsllEquipBloco4 = financials?.summary?.info_csll_equip_bloco4 || 0;
+            const infoIrpjEquipBloco4 = financials?.summary?.info_irpj_equip_bloco4 || 0;
+            const infoIcmsEquipBloco4 = financials?.summary?.info_icms_equip_bloco4 || 0;
+            const infoIssEquipBloco4 = financials?.summary?.info_iss_equip_bloco4 || 0;
+            const creditoIcmsCompraTotal = financials?.summary?.credito_icms_compra_total || 0;
             const valorImpostos = financials?.summary?.valor_impostos || 0;
             const roiMeses = financials?.summary?.roi_meses || 0;
             const roiEquipamentoMeses = financials?.summary?.roi_equipamento_meses || 0;
+            const margemMensalPosPayback = financials?.summary?.margem_lucro_mensal_pos_payback ?? (faturamentoMensal > 0 ? (roiDenominador / faturamentoMensal) * 100 : 0);
 
             const tipoLabel = form.tipo_contrato === 'LOCACAO' ? 'Locação' : 'Comodato';
 
@@ -2494,9 +2507,118 @@ export const OpportunityKitForm = ({
                     <div className={`text-[9px] mt-1.5 font-medium ${manutencaoMensal > 0 ? 'text-orange-500/70' : 'text-text-muted'}`}>
                       {manutencaoLegenda}
                     </div>
+                    {!form.manutencao_inclusa && custoOperacionalMensalKit > 0 && (
+                      <div className="text-[9px] mt-0.5 text-text-muted font-mono">
+                        Custo B6: {fmtC(custoOperacionalMensalKit)}
+                      </div>
+                    )}
                     {form.manutencao_inclusa && (
                       <div className="text-[9px] mt-0.5 text-text-muted/60 italic">Bloco 6 ignorado</div>
                     )}
+                  </div>
+
+                  {/* Card 4.5: Custo Mensal Total (Bloco 6 + Bloco 7 + Monitoramento) */}
+                  <div className={`border rounded-xl p-3 flex flex-col justify-center ${custoMensalTotalKit > 0 ? 'bg-rose-500/5 border-rose-500/20' : 'bg-bg-subtle border-border-subtle opacity-60'}`}>
+                    <span className={`block text-[9px] font-bold uppercase tracking-wider mb-1 ${custoMensalTotalKit > 0 ? 'text-rose-600' : 'text-text-muted'}`}>
+                      Custo Mensal
+                    </span>
+                    <div className={`text-base font-bold tabular-nums ${custoMensalTotalKit > 0 ? 'text-rose-600' : 'text-text-muted'}`}>
+                      {fmtC(custoMensalTotalKit)}
+                    </div>
+                    <div className="text-[9px] text-text-muted mt-1.5 space-y-0.5 font-mono">
+                      <div className="flex justify-between gap-1"><span>Bloco 6:</span><span>{fmtC(custoOperacionalMensalKit)}</span></div>
+                      {custoMensalBloco7 > 0 && (
+                        <div className="flex justify-between gap-1"><span>Bloco 7:</span><span>{fmtC(custoMensalBloco7)}</span></div>
+                      )}
+                      {custoMonitoramentoUnitario > 0 && (
+                        <div className="flex justify-between gap-1"><span>Monit.:</span><span>{fmtC(custoMonitoramentoUnitario)}</span></div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Card 4.6: Venda Equip. & Margem Bloco 4 (Informativo) */}
+                  <div className="w-full h-full">
+                    <Tooltip
+                      variant="light"
+                      className="w-full h-full flex"
+                      content={
+                        <div className="w-72 space-y-1.5 text-text-secondary p-1 text-xs">
+                          <div className="font-bold text-text-primary border-b border-border-subtle/70 pb-1 mb-1">
+                            Simulação Venda Equip. (Bloco 4)
+                          </div>
+                          <div className="flex justify-between">
+                            <span>Custo Aquisição (Bloco 4):</span>
+                            <span className="font-semibold text-text-primary">{fmtC(custoAq)}</span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span>Fator Aplicado:</span>
+                            <span className="font-semibold text-text-primary">{fatorMargem.toFixed(4)}x</span>
+                          </div>
+                          <div className="flex justify-between font-semibold text-text-primary border-t border-border-subtle/40 pt-1">
+                            <span>Valor de Venda Simulado:</span>
+                            <span>{fmtC(infoVendaEquipBloco4)}</span>
+                          </div>
+                          <div className="bg-bg-subtle/40 rounded-lg p-2 space-y-1 text-[11px] border border-border-subtle/40 font-mono">
+                            <div className="font-semibold text-text-primary font-sans">(-) Impostos de Venda (Produto)</div>
+                            {infoPisEquipBloco4 > 0 && <div className="flex justify-between text-rose-600"><span>PIS:</span><span>-{fmtC(infoPisEquipBloco4)}</span></div>}
+                            {infoCofinsEquipBloco4 > 0 && <div className="flex justify-between text-rose-600"><span>COFINS:</span><span>-{fmtC(infoCofinsEquipBloco4)}</span></div>}
+                            {infoCsllEquipBloco4 > 0 && <div className="flex justify-between text-rose-600"><span>CSLL:</span><span>-{fmtC(infoCsllEquipBloco4)}</span></div>}
+                            {infoIrpjEquipBloco4 > 0 && <div className="flex justify-between text-rose-600"><span>IRPJ:</span><span>-{fmtC(infoIrpjEquipBloco4)}</span></div>}
+                            {infoIcmsEquipBloco4 > 0 && <div className="flex justify-between text-rose-600"><span>ICMS:</span><span>-{fmtC(infoIcmsEquipBloco4)}</span></div>}
+                            {infoIssEquipBloco4 > 0 && <div className="flex justify-between text-rose-600"><span>ISS:</span><span>-{fmtC(infoIssEquipBloco4)}</span></div>}
+                            <div className="flex justify-between font-bold text-rose-600 border-t border-border-subtle/40 pt-1">
+                              <span>Total Impostos:</span>
+                              <span>-{fmtC(infoImpostosEquipBloco4)}</span>
+                            </div>
+                          </div>
+                          {creditoIcmsCompraTotal > 0 && (
+                            <div className="flex justify-between text-emerald-600 font-medium">
+                              <span>(+) Créd. ICMS Compra:</span>
+                              <span>+{fmtC(creditoIcmsCompraTotal)}</span>
+                            </div>
+                          )}
+                          <div className="flex justify-between font-bold border-t border-border-subtle/50 pt-1">
+                            <span>Lucro Líquido (Equip.):</span>
+                            <span className={infoLucroEquipBloco4 >= 0 ? 'text-emerald-600' : 'text-rose-600'}>{fmtC(infoLucroEquipBloco4)}</span>
+                          </div>
+                          <div className="flex justify-between font-bold">
+                            <span>Margem Produtos:</span>
+                            <span className={infoMargemEquipBloco4 >= 15 ? 'text-emerald-600' : infoMargemEquipBloco4 >= 0 ? 'text-amber-600' : 'text-rose-600'}>
+                              {infoMargemEquipBloco4.toFixed(2)}%
+                            </span>
+                          </div>
+                          <div className="border-t border-border-subtle/60 pt-1 text-[10px] text-text-muted italic">
+                            Apenas demonstrativo. Não altera o cálculo do {tipoLabel}.
+                          </div>
+                        </div>
+                      }
+                    >
+                      <div className="border rounded-xl p-3 flex flex-col justify-center cursor-pointer w-full h-full bg-teal-500/5 border-teal-500/20">
+                        <div className="flex items-center justify-between gap-1 mb-1">
+                          <span className="block text-[9px] text-teal-700 dark:text-teal-300 font-bold uppercase tracking-wider truncate">
+                            Venda Equip. (B4)
+                          </span>
+                          <span className="text-[8px] font-bold uppercase px-1.5 py-0.5 rounded bg-teal-500/15 text-teal-700 dark:text-teal-300">
+                            Info
+                          </span>
+                        </div>
+                        <div className="text-base font-bold text-teal-700 dark:text-teal-300 tabular-nums">
+                          {fmtC(infoVendaEquipBloco4)}
+                        </div>
+                        <div className="text-[9px] text-text-muted mt-1.5 space-y-0.5 font-mono">
+                          <div className="flex justify-between gap-1">
+                            <span>Imp. Venda:</span>
+                            <span className="text-rose-600">-{fmtC(infoImpostosEquipBloco4)}</span>
+                          </div>
+                          <div className="flex justify-between gap-1 font-bold">
+                            <span>Margem:</span>
+                            <span className={infoMargemEquipBloco4 >= 15 ? 'text-emerald-600' : infoMargemEquipBloco4 >= 0 ? 'text-amber-600' : 'text-rose-600'}>
+                              {infoMargemEquipBloco4.toFixed(2)}%
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    </Tooltip>
                   </div>
 
                   {/* Card Monitoramento */}
@@ -2531,10 +2653,26 @@ export const OpportunityKitForm = ({
                       {vendaUnitMonitoramento > 0 && (
                         <div className="flex justify-between gap-1"><span>Monit:</span><span>{fmtC(vendaUnitMonitoramento)}</span></div>
                       )}
+                      {faturamentoMensal > 0 && (
+                        <div className="pt-1 mt-1 border-t border-border-subtle/50 space-y-0.5 font-mono">
+                          <div className="flex justify-between gap-1">
+                            <span>Lucro Líq.:</span>
+                            <span className={roiDenominador >= 0 ? 'text-emerald-600 font-semibold' : 'text-rose-600 font-semibold'}>
+                              {fmtC(roiDenominador)}
+                            </span>
+                          </div>
+                          <div className="flex justify-between gap-1 font-bold">
+                            <span>Margem Mensal:</span>
+                            <span className={Number(margemMensalPosPayback) >= 15 ? 'text-emerald-600' : Number(margemMensalPosPayback) >= 0 ? 'text-amber-600' : 'text-rose-600'}>
+                              {Number(margemMensalPosPayback).toFixed(2)}%
+                            </span>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </div>
 
-                  {/* Card 6: ROI Previsto */}
+                  {/* Card 6: Payback Previsto */}
                   {canViewRoiCards && (
                     <div className="w-full h-full">
                       <Tooltip
@@ -2543,7 +2681,7 @@ export const OpportunityKitForm = ({
                         content={
                           <div className="w-64 space-y-1.5 text-text-secondary p-1 text-xs">
                             <div className="font-bold text-text-primary border-b border-border-subtle/70 pb-1 mb-1">
-                              Cálculo do ROI Previsto (Payback)
+                              Cálculo do Payback Previsto
                             </div>
                             <div className="font-semibold text-text-primary mt-1">1. Investimento (CAPEX + Setup)</div>
                             <div className="flex justify-between pl-2">
@@ -2612,9 +2750,15 @@ export const OpportunityKitForm = ({
                               <span>Fluxo Mensal Líquido:</span>
                               <span className="text-text-primary">{fmtC(roiDenominador)}</span>
                             </div>
+                            <div className="flex justify-between font-bold pl-2">
+                              <span>Margem Mensal (pós-payback):</span>
+                              <span className={Number(margemMensalPosPayback) >= 15 ? 'text-emerald-600' : Number(margemMensalPosPayback) >= 0 ? 'text-amber-600' : 'text-rose-600'}>
+                                {Number(margemMensalPosPayback).toFixed(2)}%
+                              </span>
+                            </div>
 
                             <div className="border-t border-border-subtle/60 pt-1.5 mt-2 text-[10px] text-text-muted italic">
-                              Fórmula: Investimento / Fluxo Mensal
+                              Fórmula Payback: Investimento / Fluxo Mensal
                             </div>
                           </div>
                         }
@@ -2623,16 +2767,30 @@ export const OpportunityKitForm = ({
                           {roiMeses > 0 && (
                             <div className="absolute top-0 right-0 w-20 h-20 bg-cyan-500/10 rounded-full blur-2xl -mr-6 -mt-6 pointer-events-none" />
                           )}
-                          <span className="block text-[9px] text-text-muted font-bold uppercase tracking-wider mb-1 relative z-10">ROI Previsto</span>
+                          <span className="block text-[9px] text-text-muted font-bold uppercase tracking-wider mb-1 relative z-10">Payback Previsto</span>
                           <div className={`text-base font-black tabular-nums tracking-tighter relative z-10 ${roiMeses > 0 ? 'text-cyan-500' : 'text-text-muted'}`}>
                             {roiMeses > 0 ? `${roiMeses.toFixed(1)} meses` : '—'}
                           </div>
+                          {faturamentoMensal > 0 && (
+                            <div className="text-[9px] text-text-muted mt-1.5 space-y-0.5 font-mono relative z-10">
+                              <div className="flex justify-between gap-1">
+                                <span>Líq./mês:</span>
+                                <span>{fmtC(roiDenominador)}</span>
+                              </div>
+                              <div className="flex justify-between gap-1 font-bold">
+                                <span>Pós-payback:</span>
+                                <span className={Number(margemMensalPosPayback) >= 15 ? 'text-emerald-600' : Number(margemMensalPosPayback) >= 0 ? 'text-amber-600' : 'text-rose-600'}>
+                                  {Number(margemMensalPosPayback).toFixed(2)}%
+                                </span>
+                              </div>
+                            </div>
+                          )}
                         </div>
                       </Tooltip>
                     </div>
                   )}
 
-                  {/* Card 6.5: ROI DE EQUIPAMENTO */}
+                  {/* Card 6.5: Payback Equipamento */}
                   {canViewRoiCards && (form.tipo_contrato === 'LOCACAO' || form.tipo_contrato === 'COMODATO') && (
                     <div className="w-full h-full">
                       <Tooltip
@@ -2641,7 +2799,7 @@ export const OpportunityKitForm = ({
                         content={
                           <div className="w-64 space-y-1.5 text-text-secondary p-1 text-xs">
                             <div className="font-bold text-text-primary border-b border-border-subtle/70 pb-1 mb-1">
-                              Cálculo do ROI Equipamento
+                              Cálculo do Payback Equipamento
                             </div>
                             <div className="font-semibold text-text-primary mt-1">1. Custos do Equipamento</div>
                             <div className="flex justify-between pl-2">
@@ -2691,7 +2849,7 @@ export const OpportunityKitForm = ({
                           {roiEquipamentoMeses > 0 && (
                             <div className="absolute top-0 right-0 w-20 h-20 bg-indigo-500/10 rounded-full blur-2xl -mr-6 -mt-6 pointer-events-none" />
                           )}
-                          <span className="block text-[9px] text-text-muted font-bold uppercase tracking-wider mb-1 relative z-10">ROI Equipamento</span>
+                          <span className="block text-[9px] text-text-muted font-bold uppercase tracking-wider mb-1 relative z-10">Payback Equipamento</span>
                           <div className={`text-base font-black tabular-nums tracking-tighter relative z-10 ${roiEquipamentoMeses > 0 ? 'text-indigo-500' : 'text-text-muted'}`}>
                             {roiEquipamentoMeses > 0 ? `${roiEquipamentoMeses.toFixed(1)} meses` : '—'}
                           </div>

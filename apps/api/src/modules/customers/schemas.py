@@ -75,6 +75,12 @@ class CustomerBase(BaseModel):
     bairro: Optional[str] = None
     municipality_id: Optional[str] = None
     state_id: Optional[str] = None
+    inscricao_estadual: Optional[str] = None
+    municipio_ibge: Optional[str] = None
+    contribuinte_ibscbs: Optional[bool] = False
+    natureza_juridica_codigo: Optional[str] = None
+    esfera_ente_publico: Optional[str] = None
+    elegivel_art_144_ii: Optional[bool] = False
 
     @model_validator(mode='before')
     @classmethod
@@ -122,6 +128,12 @@ class CustomerUpdate(BaseModel):
     bairro: Optional[str] = None
     municipality_id: Optional[str] = None
     state_id: Optional[str] = None
+    inscricao_estadual: Optional[str] = None
+    municipio_ibge: Optional[str] = None
+    contribuinte_ibscbs: Optional[bool] = None
+    natureza_juridica_codigo: Optional[str] = None
+    esfera_ente_publico: Optional[str] = None
+    elegivel_art_144_ii: Optional[bool] = None
     active: Optional[bool] = None
 
     @model_validator(mode='before')
@@ -175,6 +187,12 @@ class CustomerOut(BaseModel):
     bairro: Optional[str] = None
     municipality_id: Optional[str] = None
     state_id: Optional[str] = None
+    inscricao_estadual: Optional[str] = None
+    municipio_ibge: Optional[str] = None
+    contribuinte_ibscbs: Optional[bool] = False
+    natureza_juridica_codigo: Optional[str] = None
+    esfera_ente_publico: Optional[str] = None
+    elegivel_art_144_ii: Optional[bool] = False
     
     active: Optional[bool] = True
     ficha_cadastral_data: Optional[dict] = None

@@ -85,6 +85,21 @@ def preview_mva(
         description=mva_data["descricao"]
     )
 
+@router.post("/ibscbs/reclassify-batch")
+def reclassify_products_ibscbs(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    active_company_id: str = Depends(get_active_company),
+):
+    """
+    Atualiza em lote o NCM vindo do Inside ERP (quando não validado manualmente)
+    e resolve o enquadramento CBS/IBS pela Matriz Fiscal para os produtos da empresa.
+    """
+    if not active_company_id:
+        raise HTTPException(status_code=400, detail="X-Company-Id obrigatório")
+    from src.modules.ibscbs.product_classification_service import reclassify_products_ibscbs_batch
+    return reclassify_products_ibscbs_batch(db, current_user.tenant_id, UUID(active_company_id))
+
 @router.get("/{product_id}", response_model=ProductOut)
 def get_product(
     product_id: UUID,

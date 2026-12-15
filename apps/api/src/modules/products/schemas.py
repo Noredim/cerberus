@@ -6,7 +6,7 @@ from typing import Optional, List, Dict, Any
 from enum import Enum
 
 # Fields that should NOT be uppercased (numeric codes, emails, etc.)
-_SKIP_UPPER = {'ncm_codigo', 'cest_codigo', 'cmt_codigo', 'email', 'codigo_service'}
+_SKIP_UPPER = {'ncm_codigo', 'cest_codigo', 'cmt_codigo', 'nbs_codigo', 'gtin', 'email', 'codigo_service'}
 
 def _uppercase_strings(data: dict, skip: set = _SKIP_UPPER) -> dict:
     """Uppercase all string values in a dict, skipping specified keys."""
@@ -42,6 +42,10 @@ class ProductBase(BaseModel):
     ncm_codigo: Optional[str] = None
     cest_codigo: Optional[str] = None
     cmt_codigo: Optional[str] = None
+    nbs_codigo: Optional[str] = None
+    gtin: Optional[str] = None
+    unidade_tributavel: Optional[str] = None
+    fator_conversao_tributavel: Optional[float] = 1.0
     ativo: bool = True
 
     @model_validator(mode='before')
@@ -91,6 +95,10 @@ class ProductUpdate(BaseModel):
     ncm_codigo: Optional[str] = None
     cest_codigo: Optional[str] = None
     cmt_codigo: Optional[str] = None
+    nbs_codigo: Optional[str] = None
+    gtin: Optional[str] = None
+    unidade_tributavel: Optional[str] = None
+    fator_conversao_tributavel: Optional[float] = None
     ativo: Optional[bool] = None
     suppliers: Optional[List[ProductSupplierCreate]] = None
 
@@ -133,6 +141,7 @@ class ProductOut(ProductBase):
     inside_stocks: List["ProductInsideStockOut"] = []
     tax_benefits: List[TaxBenefitOut] = []
     suppliers: List[ProductSupplierOut] = []
+    ibscbs_enquadramento: Optional[Dict[str, Any]] = None
 
     model_config = ConfigDict(from_attributes=True)
 

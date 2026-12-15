@@ -202,6 +202,25 @@ def get_wars_lab_opportunity_info(
     }
 
 
+@router.post("/config/test-connection")
+def test_wars_lab_connection(
+    payload: Optional[dict] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: str = Depends(get_active_company),
+):
+    _require_admin_or_diretoria(current_user)
+    body = payload or {}
+    return WarsLabIntegrationService.test_connection(
+        db=db,
+        tenant_id=current_user.tenant_id,
+        company_id=UUID(company_id),
+        outbound_url_override=body.get("outbound_return_url"),
+        outbound_key_override=body.get("outbound_key"),
+        outbound_token_override=body.get("outbound_token"),
+    )
+
+
 @router.get("/logs", response_model=list[WarsLabLogResponse])
 def list_wars_lab_logs(
     limit: int = Query(50, ge=1, le=200),

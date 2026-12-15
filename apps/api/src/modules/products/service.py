@@ -117,6 +117,11 @@ class ProductService:
         product = query.first()
         if product:
             self._attach_benefits(product)
+            try:
+                from src.modules.ibscbs.product_classification_service import resolve_product_ibscbs_enquadramento
+                product.ibscbs_enquadramento = resolve_product_ibscbs_enquadramento(self.db, tenant_id, product)
+            except Exception:
+                product.ibscbs_enquadramento = None
         return product
 
     def list_products(

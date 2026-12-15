@@ -40,6 +40,7 @@ const TipiList = lazy(() => import('./modules/ncm-tipi/TipiList').then(m => ({ d
 const NcmStList = lazy(() => import('./modules/ncm-st/NcmStList'));
 const NcmStForm = lazy(() => import('./modules/ncm-st/NcmStForm'));
 const NcmStDetails = lazy(() => import('./modules/ncm-st/NcmStDetails'));
+const IbsCbsSettingsPage = lazy(() => import('./modules/ibscbs/IbsCbsSettingsPage'));
 const SupplierList = lazy(() => import('./modules/suppliers/SupplierList'));
 const SupplierForm = lazy(() => import('./modules/suppliers/SupplierForm'));
 const CustomerList = lazy(() => import('./modules/customers/CustomerList'));
@@ -78,6 +79,7 @@ const CampaignForm = lazy(() => import('./modules/marketing/CampaignForm').then(
 const KitAnalyticReport = lazy(() => import('./modules/reports/KitAnalyticReport'));
 const NfeAnalysisList = lazy(() => import('./modules/fiscal/analise-nfe/NfeAnalysisList'));
 const NfeAnalysisDetail = lazy(() => import('./modules/fiscal/analise-nfe/NfeAnalysisDetail'));
+const ApuracaoAssistidaPage = lazy(() => import('./modules/fiscal/apuracao-assistida/ApuracaoAssistidaPage'));
 const NfeMonthlyTrackerList = lazy(() => import('./modules/fiscal/acompanhamento-nfe/NfeMonthlyTrackerList').then(m => ({ default: m.NfeMonthlyTrackerList })));
 const NfeMonthlyDetailView = lazy(() => import('./modules/fiscal/acompanhamento-nfe/NfeMonthlyDetailView').then(m => ({ default: m.NfeMonthlyDetailView })));
 const TaxRecoveryList = lazy(() => import('./modules/fiscal/recuperacao-impostos/TaxRecoveryList').then(m => ({ default: m.TaxRecoveryList })));
@@ -215,6 +217,7 @@ const ProtectedRoute = () => {
           '/',                     // Painel Geral / Dashboard
           '/cadastro/produtos',    // Produtos
           '/fiscal/analise-nfe',   // Análise de NF-e
+          '/fiscal/apuracao-assistida', // Apuração Assistida CBS/IBS
           '/fiscal/acompanhamento-nfe', // Acompanhamento Mensal de NF-e
           '/fiscal',               // Fiscal
           '/integrations/google/callback', // Callback OAuth Google
@@ -334,6 +337,7 @@ function App() {
               <Route path="/cadastros/ncm-st/novo" element={<NcmStForm />} />
               <Route path="/cadastros/ncm-st/editar/:id" element={<NcmStForm />} />
               <Route path="/cadastros/ncm-st/:id" element={<NcmStDetails />} />
+              <Route path="/cadastros/ibscbs" element={<IbsCbsSettingsPage />} />
 
               {/* Fornecedores */}
               <Route path="/cadastros/fornecedores" element={<SupplierList />} />
@@ -411,6 +415,7 @@ function App() {
               {/* Fiscal: Análise de NF-e, Acompanhamento Mensal e Recuperação de Impostos */}
               <Route path="/fiscal/analise-nfe" element={<NfeAnalysisList />} />
               <Route path="/fiscal/analise-nfe/:id" element={<NfeAnalysisDetail />} />
+              <Route path="/fiscal/apuracao-assistida" element={<ApuracaoAssistidaPage />} />
               <Route path="/fiscal/acompanhamento-nfe" element={<NfeMonthlyTrackerList />} />
               <Route path="/fiscal/acompanhamento-nfe/:id" element={<NfeMonthlyDetailView />} />
               <Route path="/fiscal/recuperacao-impostos" element={<TaxRecoveryList />} />

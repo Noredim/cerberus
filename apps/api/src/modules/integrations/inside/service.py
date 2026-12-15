@@ -800,6 +800,126 @@ class InsideIntegrationService:
         )
 
     @staticmethod
+    def _normalize_fiscal_code(val: Optional[Any], digits_only: bool = True) -> Optional[str]:
+        if val is None:
+            return None
+        txt = str(val).strip()
+        if not txt:
+            return None
+        if digits_only:
+            digits = "".join(ch for ch in txt if ch.isdigit())
+            return digits or None
+        return txt
+
+    @staticmethod
+    def _apply_inside_fiscal_fields(
+        db: Session,
+        product: Product,
+        raw_payload: Dict[str, Any],
+        is_validated_override: Optional[bool] = None,
+    ) -> None:
+        """
+        Atualiza NCM/NBS/CEST do produto a partir dos dados da Inside ERP,
+        respeitando produtos que já possuem evidência fiscal VALIDADO manualmente.
+        Também lê defensivamente eventuais campos futuros de CBS/IBS da Inside.
+        """
+        from src.modules.products.models import ProductFiscalEvidence
+
+        if is_validated_override is None:
+            is_validated = (
+                db.query(ProductFiscalEvidence.id)
+                .filter(
+                    ProductFiscalEvidence.product_id == product.id,
+                    ProductFiscalEvidence.status == "VALIDADO",
+                )
+                .first()
+                is not None
+            )
+        else:
+            is_validated = is_validated_override
+
+        atual = raw_payload.get("atualizacao") if isinstance(raw_payload.get("atualizacao"), dict) else {}
+
+        ncm_clean = InsideIntegrationService._normalize_fiscal_code(
+            raw_payload.get("ncm") or atual.get("ncm"), digits_only=True
+        )
+        nbs_clean = InsideIntegrationService._normalize_fiscal_code(
+            raw_payload.get("nbs") or raw_payload.get("nbsCodigo") or atual.get("nbs"), digits_only=True
+        )
+        cest_clean = InsideIntegrationService._normalize_fiscal_code(
+            raw_payload.get("cest") or raw_payload.get("cestCodigo") or atual.get("cest"), digits_only=True
+        )
+        gtin_clean = InsideIntegrationService._normalize_fiscal_code(
+            raw_payload.get("codigoBarras") or atual.get("codigoBarras"), digits_only=True
+        )
+        un_trib = (
+            str(raw_payload.get("unidadeMedida") or atual.get("unidadeMedida") or raw_payload.get("unidade") or "").strip().upper()
+            or None
+        )
+
+        if not is_validated:
+            if ncm_clean and len(ncm_clean) == 8 and product.ncm_codigo != ncm_clean:
+                product.ncm_codigo = ncm_clean
+            elif ncm_clean and not product.ncm_codigo:
+                product.ncm_codigo = ncm_clean
+            if nbs_clean and product.nbs_codigo != nbs_clean:
+                product.nbs_codigo = nbs_clean
+            if cest_clean and product.cest_codigo != cest_clean:
+                product.cest_codigo = cest_clean
+            if gtin_clean and not product.gtin:
+                product.gtin = gtin_clean
+            if un_trib and not product.unidade_tributavel:
+                product.unidade_tributavel = un_trib
+
+        cst_inside = str(
+            raw_payload.get("cstIbsCbs") or raw_payload.get("cst_ibscbs") or atual.get("cstIbsCbs") or ""
+        ).strip() or None
+        cclass_inside = str(
+            raw_payload.get("cClassTribIbsCbs")
+            or raw_payload.get("cClassTrib")
+            or raw_payload.get("cclasstrib")
+            or atual.get("cClassTribIbsCbs")
+            or atual.get("cClassTrib")
+            or ""
+        ).strip() or None
+        reducao_inside = raw_payload.get("reducaoIbsCbs")
+        if reducao_inside is None:
+            reducao_inside = atual.get("reducaoIbsCbs")
+
+        if cst_inside or cclass_inside:
+            red_txt = f" | Redução: {reducao_inside}%" if reducao_inside is not None else ""
+            obs_text = f"Sincronizado via Inside ERP: CST {cst_inside or '-'} | cClassTrib {cclass_inside or '-'}{red_txt}"
+            existing_ev = (
+                db.query(ProductFiscalEvidence)
+                .filter(
+                    ProductFiscalEvidence.product_id == product.id,
+                    ProductFiscalEvidence.responsavel_validacao == "SYNC_INSIDE_ERP",
+                )
+                .first()
+            )
+            target_status = "VALIDADO" if (cst_inside and cclass_inside and not is_validated) else (
+                "DIVERGENTE_FORNECEDOR" if is_validated else "PENDENTE"
+            )
+            if existing_ev:
+                existing_ev.ncm_codigo = ncm_clean or product.ncm_codigo
+                existing_ev.nbs_codigo = nbs_clean or product.nbs_codigo
+                existing_ev.observacoes = obs_text
+                if existing_ev.status != "VALIDADO" and target_status == "VALIDADO":
+                    existing_ev.status = "VALIDADO"
+            else:
+                db.add(
+                    ProductFiscalEvidence(
+                        tenant_id=product.tenant_id,
+                        product_id=product.id,
+                        ncm_codigo=ncm_clean or product.ncm_codigo,
+                        nbs_codigo=nbs_clean or product.nbs_codigo,
+                        responsavel_validacao="SYNC_INSIDE_ERP",
+                        status=target_status,
+                        observacoes=obs_text,
+                    )
+                )
+
+    @staticmethod
     def sync_product_stock(
         db: Session,
         company_id: UUID,
@@ -861,8 +981,7 @@ class InsideIntegrationService:
             except Exception:
                 pass
 
-        if ncm_raw and not product.ncm_codigo:
-            product.ncm_codigo = ncm_raw
+        InsideIntegrationService._apply_inside_fiscal_fields(db, product, data)
         if dt_entrada:
             product.data_ultima_entrada = dt_entrada
 
@@ -1543,6 +1662,17 @@ class InsideIntegrationService:
 
             db.flush()
 
+            from src.modules.products.models import ProductFiscalEvidence
+            validated_evidence_product_ids = {
+                row[0]
+                for row in db.query(ProductFiscalEvidence.product_id)
+                .filter(
+                    ProductFiscalEvidence.tenant_id == tenant_id,
+                    ProductFiscalEvidence.status == "VALIDADO",
+                )
+                .all()
+            }
+
             stocks_by_key: Dict[Tuple[UUID, str, str], ProductInsideStock] = {}
             for p_id_k, st_list in stocks_by_prod_id.items():
                 for s in st_list:
@@ -1585,8 +1715,12 @@ class InsideIntegrationService:
                         matched_product.ativo = True
                     if unidade_it and not matched_product.unidade:
                         matched_product.unidade = unidade_it
-                    if ncm_raw and not matched_product.ncm_codigo:
-                        matched_product.ncm_codigo = ncm_raw
+                    InsideIntegrationService._apply_inside_fiscal_fields(
+                        db,
+                        matched_product,
+                        it,
+                        is_validated_override=(matched_product.id in validated_evidence_product_ids),
+                    )
                     if not matched_product.marca or not matched_product.fabricante:
                         m_ext, f_ext = InsideIntegrationService.extract_brand_manufacturer(desc)
                         if m_ext and not matched_product.marca:
@@ -1618,7 +1752,7 @@ class InsideIntegrationService:
                         company_id=company_id,
                         codigo=sku,
                         codigo_service=cod_int,
-                        ncm_codigo=ncm_raw if ncm_raw else None,
+                        ncm_codigo=InsideIntegrationService._normalize_fiscal_code(ncm_raw, digits_only=True) if ncm_raw else None,
                         data_ultima_entrada=dt_entrada,
                         ultimo_preco_compra=custo_val if custo_val > 0 else None,
                         data_ultimo_preco=dt_entrada,

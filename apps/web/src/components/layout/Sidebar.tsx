@@ -77,6 +77,7 @@ const Sidebar: React.FC<SidebarProps> = ({ isOpen, toggle }) => {
                 { label: 'Tabela TIPI', path: '/cadastros/tipi' },
                 { label: 'Produtos', path: '/cadastro/produtos' },
                 { label: 'Benefícios fiscais', path: '/beneficios' },
+                { label: 'Reforma Tributária (IBS/CBS)', path: '/cadastros/ibscbs' },
                 { label: 'Formas de Pagamento', path: '/cadastros/formas-pagamento' },
                 { label: 'Modelos de Documentos', path: '/cadastros/modelos-documentos' },
             ]
@@ -115,6 +116,7 @@ const Sidebar: React.FC<SidebarProps> = ({ isOpen, toggle }) => {
             path: '/fiscal',
             subItems: [
                 { label: 'Análise de NF-e', path: '/fiscal/analise-nfe' },
+                { label: 'Apuração Assistida', path: '/fiscal/apuracao-assistida' },
                 { label: 'Acompanhamento Mensal', path: '/fiscal/acompanhamento-nfe' },
                 { label: 'Recuperação de Impostos', path: '/fiscal/recuperacao-impostos' },
             ]

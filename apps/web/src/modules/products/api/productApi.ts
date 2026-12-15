@@ -53,5 +53,36 @@ export const productApi = {
     createManualBudget: async (productId: string, data: any) => {
         const response = await api.post(`/cadastro/produtos/${productId}/budgets/manual`, data);
         return response.data;
+    },
+
+    reclassifyIbsCbsBatch: async () => {
+        const response = await api.post<{
+            total_analisados: number;
+            ncm_atualizados_inside: number;
+            validados_rfb: number;
+            ja_validados: number;
+            ncm_invalidos_rfb: number;
+            classificados_matriz: number;
+            sem_ncm_nbs: number;
+            com_saldo_sem_ncm: number;
+            sem_regra_matriz: number;
+            pendencias: Array<{
+                product_id: string;
+                codigo: string;
+                nome: string;
+                codigo_service?: number | null;
+                ncm_codigo?: string | null;
+                motivo: string;
+            }>;
+            pendencias_saldo_sem_ncm: Array<{
+                product_id: string;
+                codigo: string;
+                nome: string;
+                codigo_service?: number | null;
+                saldo: number;
+                motivo: string;
+            }>;
+        }>('/cadastro/produtos/ibscbs/reclassify-batch');
+        return response.data;
     }
 };

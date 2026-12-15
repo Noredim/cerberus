@@ -807,6 +807,11 @@ class NfeAnalysisService:
                 db.add(history)
 
                 db.commit()
+                try:
+                    from src.modules.ibscbs.apuracao_service import sync_fiscal_document_to_assisted
+                    sync_fiscal_document_to_assisted(db, doc, commit=True)
+                except Exception:
+                    db.rollback()
                 imported_count += 1
                 classified_count += 1
                 imported_ids.append(doc.id)
@@ -1414,6 +1419,11 @@ class NfeAnalysisService:
             db.add(pay_obj)
 
         db.commit()
+        try:
+            from src.modules.ibscbs.apuracao_service import sync_fiscal_document_to_assisted
+            sync_fiscal_document_to_assisted(db, doc, commit=True)
+        except Exception:
+            db.rollback()
         db.refresh(analysis)
         return analysis
 

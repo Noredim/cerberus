@@ -27,12 +27,28 @@ export const RentalAnalyticReport: React.FC<RentalAnalyticReportProps> = ({
     const comissaoPerc = Number(kitData.perc_comissao) || 0;
 
     const custoAquisicao = Number(kitData.summary?.custo_aquisicao_total) || 0;
-    
+
+    const bloco6Costs = (kitData.costs || []).filter((c: any) => c.tipo_custo !== 'INSTALACAO');
+    const getBloco6ItemTotal = (cost: any) => {
+        const cs = (kitData.cost_summaries || []).find((s: any) =>
+            ((cost.product_id && s.product_id === cost.product_id) ||
+             (cost.own_service_id && s.own_service_id === cost.own_service_id)) &&
+            s.tipo_custo === cost.tipo_custo
+        );
+        if (cs?.custo_total_item_no_kit !== undefined) return Number(cs.custo_total_item_no_kit) || 0;
+        return (Number(cost.valor_unitario) || 0) * (Number(cost.quantidade) || 1);
+    };
+    const bloco6TotalUnit = kitData.manutencao_inclusa ? 0 : bloco6Costs.reduce((acc: number, c: any) => acc + getBloco6ItemTotal(c), 0);
     const block7TotalUnit = (kitData.monthly_costs || []).reduce((acc: number, cost: any) => acc + ((Number(cost.valor_unitario) || 0) * (Number(cost.quantidade) || 1)), 0);
-    const custoOperacionalMensal = block7TotalUnit + (Number(kitData.custo_monitoramento_unitario) || 0);
+    const custoMonitoramentoUnit = Number(kitData.summary?.custo_monitoramento_unitario ?? kitData.custo_monitoramento_unitario) || 0;
+    const custoOperacionalMensal = Number(kitData.summary?.custo_total_mensal_kit ?? (bloco6TotalUnit + block7TotalUnit + custoMonitoramentoUnit));
     const custosOperacionaisTotais = custoOperacionalMensal * prazo;
-    
-    const custosTotais = custoAquisicao + impostosTotais + comissaoValor + custosOperacionaisTotais + impostoInstalacao;
+
+    const despAdmMensal = Number(kitData.summary?.valor_despesas_adm_locacao) || 0;
+    const despAdmTotal = despAdmMensal * prazo;
+    const despOperacionalLoc = Number(kitData.summary?.valor_despesa_operacional_loc) || 0;
+
+    const custosTotais = custoAquisicao + impostosTotais + comissaoValor + custosOperacionaisTotais + impostoInstalacao + despAdmTotal + despOperacionalLoc;
     
     const lucroTotal = faturamentoTotal - custosTotais;
     const margemLucro = faturamentoTotal > 0 ? lucroTotal / faturamentoTotal : 0;
@@ -102,18 +118,37 @@ export const RentalAnalyticReport: React.FC<RentalAnalyticReportProps> = ({
 
     const operacionaisRows = useMemo(() => {
         if (!kitData) return [];
-        const rows = [];
-        
-        if (Number(kitData.custo_monitoramento_unitario) > 0) {
-            const val = Number(kitData.custo_monitoramento_unitario);
-            rows.push({ nome: 'Monitoramento', unitario: val, total: val * prazo });
+        const rows: { nome: string; unitario: number; total: number }[] = [];
+
+        if (!kitData.manutencao_inclusa && kitData.costs && kitData.costs.length > 0) {
+            kitData.costs
+                .filter((c: any) => c.tipo_custo !== 'INSTALACAO')
+                .forEach((cost: any) => {
+                    const cs = (kitData.cost_summaries || []).find((s: any) =>
+                        ((cost.product_id && s.product_id === cost.product_id) ||
+                         (cost.own_service_id && s.own_service_id === cost.own_service_id)) &&
+                        s.tipo_custo === cost.tipo_custo
+                    );
+                    const unit = cs?.custo_total_item_no_kit !== undefined
+                        ? (Number(cs.custo_total_item_no_kit) || 0)
+                        : (Number(cost.valor_unitario) || 0) * (Number(cost.quantidade) || 1);
+                    if (unit > 0) {
+                        const label = cost.product?.nome || cost.own_service?.nome_servico || cost.descricao_item || cost.tipo_custo || 'Custo Operacional (Bloco 6)';
+                        rows.push({ nome: `${label} (Bloco 6)`, unitario: unit, total: unit * prazo });
+                    }
+                });
         }
-        
+
+        const monUnit = Number(kitData.summary?.custo_monitoramento_unitario ?? kitData.custo_monitoramento_unitario) || 0;
+        if (monUnit > 0) {
+            rows.push({ nome: 'Monitoramento', unitario: monUnit, total: monUnit * prazo });
+        }
+
         if (kitData.monthly_costs && kitData.monthly_costs.length > 0) {
             kitData.monthly_costs.forEach((cost: any) => {
                 const unit = (Number(cost.valor_unitario) || 0) * (Number(cost.quantidade) || 1);
                 if (unit > 0) {
-                    rows.push({ nome: cost.servico || cost.tipo_custo, unitario: unit, total: unit * prazo });
+                    rows.push({ nome: `${cost.servico || cost.tipo_custo} (Bloco 7)`, unitario: unit, total: unit * prazo });
                 }
             });
         }
@@ -142,11 +177,14 @@ export const RentalAnalyticReport: React.FC<RentalAnalyticReportProps> = ({
             { nome: 'ISS', perc: aliqISS },
         ].filter(t => t.perc > 0);
 
+        const includeIssInLoc = kitData.tipo_contrato === 'COMODATO' && !kitData.faturamento_servico_separado;
+
         const locTaxesList = [
             { nome: 'PIS', perc: aliqPIS },
             { nome: 'COFINS', perc: aliqCOFINS },
             { nome: 'CSLL', perc: aliqCSLL },
             { nome: 'IRPJ', perc: aliqIRPJ },
+            ...(includeIssInLoc ? [{ nome: 'ISS', perc: aliqISS }] : []),
         ].filter(t => t.perc > 0);
 
         const instalTaxes = standardTaxes;
@@ -174,7 +212,7 @@ export const RentalAnalyticReport: React.FC<RentalAnalyticReportProps> = ({
             { nome: 'COFINS', perc: aliqCOFINS, applyLoc: true },
             { nome: 'CSLL', perc: aliqCSLL, applyLoc: true },
             { nome: 'IRPJ', perc: aliqIRPJ, applyLoc: true },
-            { nome: 'ISS', perc: aliqISS, applyLoc: false },
+            { nome: 'ISS', perc: aliqISS, applyLoc: includeIssInLoc },
         ].filter(t => t.perc > 0).map(t => {
             const iVal = instalBase * (t.perc / 100);
             const lVal = t.applyLoc ? (locBase * (t.perc / 100)) * prazo : 0;
@@ -292,16 +330,23 @@ export const RentalAnalyticReport: React.FC<RentalAnalyticReportProps> = ({
                             <p className="text-[7px] text-slate-400 font-medium tracking-wide uppercase leading-tight" title="Taxa de Locação">Tx Loc</p>
                             <p className="text-[8px] font-semibold text-slate-800 mt-0.5">{((Number(kitData.summary?.tx_locacao) || 0) * 100).toFixed(4)}%</p>
                         </div>
+                        {kitData.manutencao_inclusa ? (
                         <div className="bg-slate-50/50 border border-slate-100 p-1.5 rounded-sm">
                             <p className="text-[7px] text-slate-400 font-medium tracking-wide uppercase leading-tight" title="Taxa de Manutenção a.m">Tx Manut</p>
                             <p className="text-[8px] font-semibold text-slate-800 mt-0.5">{((Number(kitData.taxa_manutencao_anual) || 0) / 12).toFixed(4)}%</p>
                         </div>
+                        ) : (
+                        <div className="bg-slate-50/50 border border-slate-100 p-1.5 rounded-sm">
+                            <p className="text-[7px] text-slate-400 font-medium tracking-wide uppercase leading-tight" title="Fator de Manutenção (Bloco 6)">Fator Manut.</p>
+                            <p className="text-[8px] font-semibold text-slate-800 mt-0.5">{Number(kitData.fator_manutencao || 1).toFixed(4)}</p>
+                        </div>
+                        )}
                     </div>
                 </div>
 
                 <div className="mb-2">
                     <h5 className="text-[8px] font-semibold text-slate-400 uppercase tracking-wide mb-1.5 border-b border-gray-100 pb-1">1.2 Valores</h5>
-                    <div className="grid grid-cols-5 gap-1.5">
+                    <div className="grid grid-cols-4 gap-1.5">
                         <div className="bg-slate-50/50 border border-slate-100 p-1.5 rounded-sm">
                             <p className="text-[7px] text-slate-400 font-medium tracking-wide uppercase leading-tight" title="Valor Instalação">Val. Instalação</p>
                             <p className="text-[8px] font-semibold text-slate-800 mt-0.5">{formatCurrency(kitData.summary?.vlr_instal_calc || 0)}</p>
@@ -313,10 +358,6 @@ export const RentalAnalyticReport: React.FC<RentalAnalyticReportProps> = ({
                         <div className="bg-slate-50/50 border border-slate-100 p-1.5 rounded-sm">
                             <p className="text-[7px] text-slate-400 font-medium tracking-wide uppercase leading-tight" title="Valor Manutenção">Val. Manutenção</p>
                             <p className="text-[8px] font-semibold text-slate-800 mt-0.5">{formatCurrency(kitData.summary?.vlt_manut || 0)}</p>
-                        </div>
-                        <div className="bg-slate-50/50 border border-slate-100 p-1.5 rounded-sm">
-                            <p className="text-[7px] text-slate-400 font-medium tracking-wide uppercase leading-tight" title="Valor Monitoramento">Val. Monitoram.</p>
-                            <p className="text-[8px] font-semibold text-slate-800 mt-0.5">{formatCurrency(kitData.summary?.venda_unit_monitoramento || 0)}</p>
                         </div>
                         <div className="bg-emerald-50/50 border border-emerald-100 p-1.5 rounded-sm">
                             <p className="text-[7px] text-emerald-600 font-medium tracking-wide uppercase leading-tight" title="Faturamento Mensal">Faturam. (Mês)</p>
@@ -354,6 +395,10 @@ export const RentalAnalyticReport: React.FC<RentalAnalyticReportProps> = ({
                             <p className="text-[7px] text-slate-400 font-medium tracking-wide uppercase leading-tight" title="Impostos Totais">Imp. Totais</p>
                             <p className="text-[8px] font-semibold text-rose-700 mt-0.5">{formatCurrency(impostosTotais)}</p>
                         </div>
+                        <div className="bg-slate-50/50 border border-slate-100 p-1.5 rounded-sm">
+                            <p className="text-[7px] text-slate-400 font-medium tracking-wide uppercase leading-tight" title="Despesas Administrativas (Total)">Desp. Adm. ({prazo}m)</p>
+                            <p className="text-[8px] font-semibold text-slate-800 mt-0.5">{formatCurrency(despAdmTotal)}</p>
+                        </div>
                         <div className="bg-amber-50/50 border border-amber-100 p-1.5 rounded-sm">
                             <p className="text-[7px] text-amber-600 font-medium tracking-wide uppercase leading-tight" title="Custos Totais">Custos Totais</p>
                             <p className="text-[8px] font-semibold text-amber-700 mt-0.5">{formatCurrency(custosTotais)}</p>
@@ -372,7 +417,7 @@ export const RentalAnalyticReport: React.FC<RentalAnalyticReportProps> = ({
                             <p className="text-[8px] font-semibold text-slate-800 mt-0.5">{formatPercent(margemLucro)}</p>
                         </div>
                         <div className="bg-brand-primary/5 border border-brand-primary/10 p-1.5 rounded-sm">
-                            <p className="text-[7px] text-brand-primary/80 font-medium tracking-wide uppercase leading-tight" title="ROI (Meses)">ROI</p>
+                            <p className="text-[7px] text-brand-primary/80 font-medium tracking-wide uppercase leading-tight" title="Payback (Meses)">Payback</p>
                             <p className="text-[8px] font-semibold text-slate-800 mt-0.5">{kitData.summary?.roi_meses?.toFixed(1)} m</p>
                         </div>
                     </div>
@@ -511,7 +556,7 @@ export const RentalAnalyticReport: React.FC<RentalAnalyticReportProps> = ({
                 <h4 className="text-[10px] font-semibold text-slate-400 uppercase tracking-wide mb-1.5">2.3. Retorno e Viabilidade (Equipamento)</h4>
                 <div className="bg-brand-primary/5 border border-brand-primary/20 rounded-md p-3 flex flex-col items-center">
                     <div className="text-center mb-3">
-                        <p className="text-[10px] font-semibold text-slate-400 uppercase">ROI de Equipamento Previsto</p>
+                        <p className="text-[10px] font-semibold text-slate-400 uppercase">Payback de Equipamento Previsto</p>
                         <p className="text-3xl font-black text-brand-primary leading-none mt-1">
                             {kitData.summary?.roi_equipamento_meses?.toFixed(2) || 'N/A'} <span className="text-base font-bold text-slate-400">Meses</span>
                         </p>
@@ -555,6 +600,41 @@ export const RentalAnalyticReport: React.FC<RentalAnalyticReportProps> = ({
                             <span>{kitData.summary?.roi_equipamento_meses?.toFixed(2)} meses</span>
                         </div>
                     </div>
+
+                    {kitData.summary?.info_venda_equip_bloco4 !== undefined && (
+                        <div className="w-full max-w-2xl mt-2.5 bg-teal-50/40 border border-teal-200/70 rounded p-2.5 text-[10px] font-mono text-slate-600">
+                            <div className="flex items-center justify-between border-b border-teal-200/60 pb-1 mb-1.5">
+                                <p className="font-bold text-teal-800 uppercase text-[9px]">Simulação Venda Equipamentos (Bloco 4 — Apenas Informativo)</p>
+                                <span className="text-[8px] font-sans font-semibold px-1.5 py-0.5 rounded bg-teal-100 text-teal-800">Não altera contrato</span>
+                            </div>
+                            <div className="grid grid-cols-2 gap-x-6 gap-y-0.5">
+                                <div className="flex justify-between">
+                                    <span>Custo Aquisição (B4):</span>
+                                    <span>{formatCurrency(custoAquisicao)}</span>
+                                </div>
+                                <div className="flex justify-between">
+                                    <span>Fator Aplicado:</span>
+                                    <span>{fatorAplicado.toFixed(4)}x</span>
+                                </div>
+                                <div className="flex justify-between font-semibold text-slate-800">
+                                    <span>(=) Venda Simulada:</span>
+                                    <span>{formatCurrency(kitData.summary?.info_venda_equip_bloco4 || 0)}</span>
+                                </div>
+                                <div className="flex justify-between text-red-600">
+                                    <span>(-) Impostos de Venda:</span>
+                                    <span>- {formatCurrency(kitData.summary?.info_impostos_venda_equip_bloco4 || 0)}</span>
+                                </div>
+                                <div className="flex justify-between font-bold text-emerald-700 pt-1 border-t border-teal-200/50">
+                                    <span>(=) Lucro Líquido (Equip.):</span>
+                                    <span>{formatCurrency(kitData.summary?.info_lucro_equip_bloco4 || 0)}</span>
+                                </div>
+                                <div className="flex justify-between font-bold text-teal-800 pt-1 border-t border-teal-200/50">
+                                    <span>(=) Margem Produtos:</span>
+                                    <span>{Number(kitData.summary?.info_margem_equip_bloco4 || 0).toFixed(2)}%</span>
+                                </div>
+                            </div>
+                        </div>
+                    )}
                 </div>
             </div>
             
@@ -844,11 +924,11 @@ export const RentalAnalyticReport: React.FC<RentalAnalyticReportProps> = ({
             <div className="mt-2 break-inside-avoid border border-slate-100 rounded-md overflow-hidden bg-white shadow-sm">
                 <div className="bg-brand-primary/5 px-2 py-1.5 border-b border-slate-100">
                     <h4 className="text-[10px] font-bold text-brand-primary uppercase tracking-wider">
-                        6. Detalhamento de ROI
+                        6. Detalhamento de Payback
                     </h4>
                 </div>
                 <div className="p-2">
-                    <div className="grid grid-cols-3 gap-1.5">
+                    <div className="grid grid-cols-4 gap-1.5">
                         {/* Investimento */}
                         <div className="border border-slate-100 rounded-md bg-slate-50 p-1.5 flex flex-col">
                             <h5 className="text-[9px] font-bold text-slate-600 uppercase mb-1 border-b border-slate-100 pb-0.5">1. Investimento Inicial</h5>
@@ -870,14 +950,17 @@ export const RentalAnalyticReport: React.FC<RentalAnalyticReportProps> = ({
                                 <div className="flex justify-between"><span className="text-slate-400">Faturamento:</span><span className="font-medium text-green-600">{formatCurrency(Number(kitData.summary?.valor_mensal_kit) || 0)}</span></div>
                                 <div className="flex justify-between"><span className="text-slate-400">Custos Op.:</span><span className="font-medium text-orange-600">-{formatCurrency(custoOperacionalMensal)}</span></div>
                                 <div className="flex justify-between"><span className="text-slate-400">Impostos:</span><span className="font-medium text-red-600">-{formatCurrency(impostoMensal)}</span></div>
+                                {despAdmMensal > 0 && (
+                                    <div className="flex justify-between"><span className="text-slate-400">Desp. Adm. (mês):</span><span className="font-medium text-red-600">-{formatCurrency(despAdmMensal)}</span></div>
+                                )}
                             </div>
                             <div className="flex justify-between mt-1 pt-1 border-t border-slate-100 font-bold text-[9px]">
                                 <span className="text-gray-800">Lucro Mensal Líquido:</span>
-                                <span className="text-slate-800">{formatCurrency((Number(kitData.summary?.valor_mensal_kit) || 0) - custoOperacionalMensal - impostoMensal)}</span>
+                                <span className="text-slate-800">{formatCurrency(kitData.summary?.roi_denominador ?? ((Number(kitData.summary?.valor_mensal_kit) || 0) - custoOperacionalMensal - impostoMensal - despAdmMensal))}</span>
                             </div>
                         </div>
 
-                        {/* Resultado ROI */}
+                        {/* Resultado Payback */}
                         <div className="border border-brand-primary/20 rounded-md bg-brand-primary/5 p-1 flex flex-col justify-center items-center text-center">
                             <h5 className="text-[9px] font-bold text-brand-primary uppercase mb-1">3. Prazo Estimado</h5>
                             <div className="text-xl font-display font-bold text-brand-primary my-0.5 flex items-baseline gap-1">
@@ -887,6 +970,24 @@ export const RentalAnalyticReport: React.FC<RentalAnalyticReportProps> = ({
                                 (Investimento ÷ Lucro)
                             </p>
                         </div>
+
+                        {/* Margem Pós-Payback */}
+                        {(() => {
+                            const fatMensal = Number(kitData.summary?.valor_mensal_kit) || 0;
+                            const lucroLiqMensal = Number(kitData.summary?.roi_denominador ?? (fatMensal - custoOperacionalMensal - impostoMensal - despAdmMensal));
+                            const margemPosPayback = Number(kitData.summary?.margem_lucro_mensal_pos_payback ?? (fatMensal > 0 ? (lucroLiqMensal / fatMensal) * 100 : 0));
+                            return (
+                                <div className="border border-emerald-200 rounded-md bg-emerald-50/50 p-1 flex flex-col justify-center items-center text-center">
+                                    <h5 className="text-[9px] font-bold text-emerald-700 uppercase mb-1">4. Margem Pós-Payback</h5>
+                                    <div className="text-xl font-display font-bold text-emerald-700 my-0.5 flex items-baseline gap-0.5">
+                                        {margemPosPayback.toFixed(2).replace('.', ',')}<span className="text-[10px] font-medium">%</span>
+                                    </div>
+                                    <p className="text-[8px] text-slate-500 mt-0.5">
+                                        (Lucro Mensal ÷ Faturamento)
+                                    </p>
+                                </div>
+                            );
+                        })()}
                     </div>
                 </div>
             </div>

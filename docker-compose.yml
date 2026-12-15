@@ -35,6 +35,7 @@ services:
       - WHATSAPP_BRIDGE_URL=http://whatsapp:3001
       - PUBLIC_FRONTEND_URL=${PUBLIC_FRONTEND_URL:-}
       - TUNNEL_METRICS_URL=http://cerberus_tunnel:2000/quicktunnel
+      - RTC_CALCULATOR_URL=http://rtc-calculadora:8080/api/calculadora
     depends_on:
       db:
         condition: service_healthy
@@ -78,6 +79,17 @@ services:
     container_name: cerberus_contract_engine
     ports:
       - "8004:8000"
+    networks:
+      - cerberus_network
+    environment:
+      - TZ=America/Manaus
+
+  rtc-calculadora:
+    build:
+      context: ./engines/rtc_calculadora
+      dockerfile: Dockerfile
+    container_name: cerberus_rtc_calculadora
+    restart: unless-stopped
     networks:
       - cerberus_network
     environment:

@@ -52,6 +52,8 @@ const ProductForm: React.FC = () => {
     const [mvaLoading, setMvaLoading] = useState(false);
     const [benefits, setBenefits] = useState<any[]>([]);
     const [benefitsLoading, setBenefitsLoading] = useState(false);
+    const [ibscbsEnq, setIbscbsEnq] = useState<any>(null);
+    const [validatingIbsCbs, setValidatingIbsCbs] = useState(false);
     const [budgets, setBudgets] = useState<any[]>([]);
 
     // Suppliers State
@@ -146,6 +148,7 @@ const ProductForm: React.FC = () => {
                         data_ultima_entrada: product.data_ultima_entrada,
                     });
                     setSku(product.codigo);
+                    setIbscbsEnq(product.ibscbs_enquadramento || null);
 
                     if (product.ncm_codigo) {
                         checkMva(product.ncm_codigo, product.company_id, 'REVENDA');
@@ -688,6 +691,85 @@ const ProductForm: React.FC = () => {
                                                         <span className="text-[10px] text-text-muted italic">Consultando benefícios aplicáveis...</span>
                                                     </div>
                                                 )}
+
+                                                {ibscbsEnq && (
+                                                    <div className="mt-4 p-3 rounded-md border border-teal-500/30 bg-teal-500/5 space-y-2">
+                                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                                            <span className="text-[10px] font-bold text-teal-700 dark:text-teal-300 uppercase tracking-wider">
+                                                                Enquadramento Reforma Tributária (CBS / IBS)
+                                                            </span>
+                                                            <div className="flex items-center gap-1.5">
+                                                                <span className="text-[10px] px-2 py-0.5 rounded bg-surface border border-border-subtle font-semibold">
+                                                                    NCM: {ibscbsEnq.origem_ncm}
+                                                                </span>
+                                                                <span className="text-[10px] px-2 py-0.5 rounded bg-teal-600/15 text-teal-700 dark:text-teal-300 font-semibold">
+                                                                    {ibscbsEnq.evidencia_status}
+                                                                </span>
+                                                                {id && ibscbsEnq.evidencia_status !== 'VALIDADO' && (
+                                                                    <button
+                                                                        type="button"
+                                                                        disabled={validatingIbsCbs}
+                                                                        onClick={async () => {
+                                                                            try {
+                                                                                setValidatingIbsCbs(true);
+                                                                                await api.post(`/ibscbs/products/${id}/evidences`, {
+                                                                                    ncm_codigo: formData.ncm_codigo || ibscbsEnq.ncm_codigo || null,
+                                                                                    status: 'VALIDADO',
+                                                                                    observacoes: `Validado na ficha do produto (CST ${ibscbsEnq.cst_codigo || '-'} / cClassTrib ${ibscbsEnq.cclasstrib_codigo || '-'})`,
+                                                                                });
+                                                                                const refreshed = await productApi.get(id);
+                                                                                setIbscbsEnq(refreshed.ibscbs_enquadramento || null);
+                                                                            } catch (err: any) {
+                                                                                alert(err.response?.data?.detail || 'Erro ao validar evidência fiscal.');
+                                                                            } finally {
+                                                                                setValidatingIbsCbs(false);
+                                                                            }
+                                                                        }}
+                                                                        className="text-[10px] px-2.5 py-0.5 rounded bg-teal-600 text-white hover:bg-teal-700 disabled:opacity-50 font-semibold cursor-pointer"
+                                                                    >
+                                                                        {validatingIbsCbs ? 'Validando...' : 'Validar Evidência'}
+                                                                    </button>
+                                                                )}
+                                                            </div>
+                                                        </div>
+                                                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                                                            <div className="bg-surface/80 p-2 rounded border border-border-subtle">
+                                                                <span className="block text-[10px] text-text-muted">CST / cClassTrib</span>
+                                                                <strong className="font-mono">{ibscbsEnq.cst_codigo || '-'} / {ibscbsEnq.cclasstrib_codigo || '-'}</strong>
+                                                            </div>
+                                                            <div className="bg-surface/80 p-2 rounded border border-border-subtle">
+                                                                <span className="block text-[10px] text-text-muted">2026 (Teste)</span>
+                                                                <strong>{Number(ibscbsEnq.aliquota_2026_total || 0).toFixed(2)}%</strong>
+                                                            </div>
+                                                            <div className="bg-surface/80 p-2 rounded border border-border-subtle">
+                                                                <span className="block text-[10px] text-text-muted">2027+ CBS / IBS</span>
+                                                                <strong>{Number(ibscbsEnq.aliquota_2027_cbs || 0).toFixed(2)}% / {Number(ibscbsEnq.aliquota_2027_ibs || 0).toFixed(2)}%</strong>
+                                                            </div>
+                                                            <div className="bg-surface/80 p-2 rounded border border-border-subtle">
+                                                                <span className="block text-[10px] text-text-muted">2027+ Total</span>
+                                                                <strong className="text-teal-700 dark:text-teal-300">{Number(ibscbsEnq.aliquota_2027_total || 0).toFixed(2)}%</strong>
+                                                            </div>
+                                                        </div>
+                                                        {ibscbsEnq.regra_matriz_descricao && (
+                                                            <p className="text-[11px] text-text-muted">
+                                                                Regra Matriz: <span className="text-text-primary font-medium">{ibscbsEnq.regra_matriz_descricao}</span>
+                                                            </p>
+                                                        )}
+                                                        {ibscbsEnq.rtc_ncm_valido !== null && ibscbsEnq.rtc_ncm_valido !== undefined && (
+                                                            <div className="text-[11px] text-text-muted flex flex-wrap items-center gap-2 pt-1 border-t border-teal-500/20">
+                                                                <span className={`font-semibold ${ibscbsEnq.rtc_ncm_valido ? 'text-emerald-600' : 'text-amber-600'}`}>
+                                                                    {ibscbsEnq.rtc_ncm_valido ? 'NCM Válido na Base RFB' : 'NCM não localizado na Base RFB'}
+                                                                </span>
+                                                                {ibscbsEnq.rtc_ncm_descricao && <span>— {ibscbsEnq.rtc_ncm_descricao}</span>}
+                                                                {ibscbsEnq.sujeito_imposto_seletivo && (
+                                                                    <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 font-bold">
+                                                                        Sujeito ao Imposto Seletivo
+                                                                    </span>
+                                                                )}
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                )}
                                             </div>
                                             <div className="space-y-1.5">
                                                 <label className="text-xs font-bold text-text-muted uppercase tracking-wider">CEST</label>
@@ -699,6 +781,25 @@ const ProductForm: React.FC = () => {
                                                     className="w-full bg-bg-deep border border-border-subtle rounded-md py-2.5 px-4 h-11 text-sm focus:border-brand-primary outline-none transition-colors"
                                                     placeholder="Código CEST"
                                                 />
+                                            </div>
+                                            <div className="space-y-1.5">
+                                                <label className="text-xs font-bold text-text-muted uppercase tracking-wider">GTIN / Un. Tributável</label>
+                                                <div className="grid grid-cols-2 gap-2">
+                                                    <input
+                                                        type="text"
+                                                        value={(formData as any).gtin || ''}
+                                                        onChange={e => setFormData({ ...formData, gtin: e.target.value } as any)}
+                                                        className="w-full bg-bg-deep border border-border-subtle rounded-md py-2.5 px-3 h-11 text-sm focus:border-brand-primary outline-none font-mono"
+                                                        placeholder="GTIN"
+                                                    />
+                                                    <input
+                                                        type="text"
+                                                        value={(formData as any).unidade_tributavel || ''}
+                                                        onChange={e => setFormData({ ...formData, unidade_tributavel: e.target.value } as any)}
+                                                        className="w-full bg-bg-deep border border-border-subtle rounded-md py-2.5 px-3 h-11 text-sm focus:border-brand-primary outline-none uppercase"
+                                                        placeholder="UN Trib."
+                                                    />
+                                                </div>
                                             </div>
                                             {formData.data_ultima_entrada && (
                                                 <div className="space-y-1.5">

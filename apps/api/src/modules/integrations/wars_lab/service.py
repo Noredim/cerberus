@@ -972,3 +972,122 @@ class WarsLabIntegrationService:
                 error_message=err_msg,
             )
             raise HTTPException(status_code=502, detail=err_msg)
+
+    @staticmethod
+    def test_connection(
+        db: Session,
+        tenant_id: str,
+        company_id: UUID,
+        outbound_url_override: Optional[str] = None,
+        outbound_key_override: Optional[str] = None,
+        outbound_token_override: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        cfg = WarsLabIntegrationService.get_or_create_config(db, tenant_id, company_id)
+
+        has_inbound = bool(cfg.inbound_key_hash and cfg.inbound_token_hash)
+        inbound_ok = bool(cfg.is_active and has_inbound)
+        inbound_msg = (
+            "Credenciais de entrada ativas e prontas para receber requisições do Wars Lab."
+            if inbound_ok
+            else (
+                "Integração marcada como inativa."
+                if has_inbound and not cfg.is_active
+                else "Credenciais de entrada ainda não geradas (clique em Gerar Credenciais)."
+            )
+        )
+
+        url = (outbound_url_override or cfg.outbound_return_url or "").strip()
+        out_key = (outbound_key_override or "").strip() or _decrypt_secret(cfg.outbound_key_enc)
+        out_token = (outbound_token_override or "").strip() or _decrypt_secret(cfg.outbound_token_enc)
+
+        outbound_result: Dict[str, Any] = {
+            "ok": False,
+            "url": url or None,
+            "status_code": None,
+            "latency_ms": None,
+            "mensagem": "URL de retorno do Wars Lab não informada.",
+            "detalhe": None,
+        }
+
+        if url:
+            if not out_key or not out_token:
+                outbound_result["mensagem"] = "Credenciais de retorno (X-API-KEY wlk_ / Bearer Token wlt_) não configuradas."
+            else:
+                t0 = time.monotonic()
+                headers = {
+                    "Content-Type": "application/json",
+                    "X-API-KEY": out_key,
+                    "Authorization": f"Bearer {out_token}",
+                }
+                ping_payload = {"ping": True, "origem": "cerberus", "teste_conexao": True}
+                try:
+                    with httpx.Client(timeout=8.0, verify=False) as client:
+                        resp = client.post(url, json=ping_payload, headers=headers)
+                    latency_ms = int((time.monotonic() - t0) * 1000)
+                    raw_txt = resp.text[:400] if resp.text else ""
+                    outbound_result["status_code"] = resp.status_code
+                    outbound_result["latency_ms"] = latency_ms
+                    outbound_result["detalhe"] = raw_txt
+
+                    if resp.status_code in (401, 403):
+                        outbound_result["ok"] = False
+                        outbound_result["mensagem"] = (
+                            f"Servidor acessível ({latency_ms}ms), mas credenciais recusadas (HTTP {resp.status_code}). Verifique X-API-KEY e Bearer Token."
+                        )
+                    elif resp.status_code == 404:
+                        outbound_result["ok"] = False
+                        outbound_result["mensagem"] = (
+                            f"Servidor acessível ({latency_ms}ms), porém rota não encontrada (HTTP 404). Confira a URL de Retorno."
+                        )
+                    elif resp.status_code < 500:
+                        outbound_result["ok"] = True
+                        outbound_result["mensagem"] = (
+                            f"Conexão e autenticação estabelecidas com o Wars Lab (HTTP {resp.status_code} em {latency_ms}ms)."
+                        )
+                    else:
+                        outbound_result["ok"] = False
+                        outbound_result["mensagem"] = f"Wars Lab respondeu com erro interno (HTTP {resp.status_code} em {latency_ms}ms)."
+
+                    WarsLabIntegrationService.log_event(
+                        db=db,
+                        tenant_id=tenant_id,
+                        company_id=company_id,
+                        direction="OUTBOUND",
+                        endpoint=f"[TESTE] {url}",
+                        status_code=resp.status_code,
+                        request_payload=ping_payload,
+                        response_payload={"raw": raw_txt},
+                        latency_ms=latency_ms,
+                        error_message=None if outbound_result["ok"] else outbound_result["mensagem"],
+                    )
+                except Exception as exc:
+                    latency_ms = int((time.monotonic() - t0) * 1000)
+                    err_txt = str(exc)
+                    outbound_result["ok"] = False
+                    outbound_result["status_code"] = 502
+                    outbound_result["latency_ms"] = latency_ms
+                    outbound_result["detalhe"] = err_txt
+                    outbound_result["mensagem"] = f"Falha de rede ao conectar em {url}: {err_txt}"
+                    WarsLabIntegrationService.log_event(
+                        db=db,
+                        tenant_id=tenant_id,
+                        company_id=company_id,
+                        direction="OUTBOUND",
+                        endpoint=f"[TESTE] {url}",
+                        status_code=502,
+                        request_payload=ping_payload,
+                        response_payload=None,
+                        latency_ms=latency_ms,
+                        error_message=outbound_result["mensagem"],
+                    )
+
+        return {
+            "inbound": {
+                "ok": inbound_ok,
+                "is_active": bool(cfg.is_active),
+                "has_credentials": has_inbound,
+                "header_name": cfg.inbound_header_name or "X-API-KEY",
+                "mensagem": inbound_msg,
+            },
+            "outbound": outbound_result,
+        }

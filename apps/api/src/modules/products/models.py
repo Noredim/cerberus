@@ -31,6 +31,10 @@ class Product(Base):
     ncm_codigo = Column(String(20), index=True)
     cest_codigo = Column(String(20), index=True)
     cmt_codigo = Column(String(20), index=True)
+    nbs_codigo = Column(String(20), index=True)
+    gtin = Column(String(20), nullable=True)
+    unidade_tributavel = Column(String(20), nullable=True)
+    fator_conversao_tributavel = Column(Numeric(15, 6), nullable=True, default=1)
     
     ativo = Column(Boolean, default=True)
     
@@ -66,6 +70,34 @@ class Product(Base):
     fornecedor_ultimo_preco = relationship("Supplier", foreign_keys=[fornecedor_ultimo_preco_id])
     inside_stocks = relationship("ProductInsideStock", back_populates="product", cascade="all, delete-orphan")
     correlated_product = relationship("Product", remote_side=[id], foreign_keys=[correlated_product_id], post_update=True)
+    fiscal_evidences = relationship("ProductFiscalEvidence", back_populates="product", cascade="all, delete-orphan")
+
+
+class ProductFiscalEvidence(Base):
+    """Histórico e evidências da classificação fiscal NCM/NBS do produto."""
+    __tablename__ = "product_fiscal_evidences"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id = Column(String, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)
+    product_id = Column(UUID(as_uuid=True), ForeignKey("products.id", ondelete="CASCADE"), nullable=False, index=True)
+
+    ncm_codigo = Column(String(20), nullable=True)
+    nbs_codigo = Column(String(20), nullable=True)
+    composicao = Column(Text, nullable=True)
+    aplicacao = Column(Text, nullable=True)
+    apresentacao = Column(String(200), nullable=True)
+    modelo = Column(String(150), nullable=True)
+    ficha_tecnica_url = Column(String(500), nullable=True)
+    ato_solucao_consulta = Column(String(255), nullable=True)
+    responsavel_validacao = Column(String(150), nullable=True)
+    data_validacao = Column(DateTime(timezone=True), nullable=True)
+    status = Column(String(30), nullable=False, default="VALIDADO")  # VALIDADO, DIVERGENTE_FORNECEDOR, PENDENTE
+    vigencia_inicio = Column(DateTime(timezone=True), default=func.now())
+    vigencia_fim = Column(DateTime(timezone=True), nullable=True)
+    observacoes = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=func.now())
+
+    product = relationship("Product", back_populates="fiscal_evidences")
 
 
 class ProductInsideStock(Base):

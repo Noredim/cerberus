@@ -30,6 +30,8 @@ export const WarsLabIntegrationTab: React.FC<WarsLabIntegrationTabProps> = ({
   const [config, setConfig] = useState<WarsLabConfig | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<any>(null);
   const [generating, setGenerating] = useState(false);
   const [generatedCreds, setGeneratedCreds] = useState<WarsLabGeneratedCredentials | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -123,6 +125,24 @@ export const WarsLabIntegrationTab: React.FC<WarsLabIntegrationTabProps> = ({
       alert(err?.response?.data?.detail || 'Erro ao salvar configuração Wars Lab.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleTestConnections = async () => {
+    setTesting(true);
+    try {
+      const res = await warsLabApi.testConnection({
+        outbound_return_url: outboundUrl.trim() || undefined,
+        outbound_key: outboundKey.trim() || undefined,
+        outbound_token: outboundToken.trim() || undefined,
+      });
+      setTestResult(res);
+      const logsRes = await warsLabApi.getLogs(30).catch(() => []);
+      setLogs(logsRes);
+    } catch (err: any) {
+      alert(err?.response?.data?.detail || 'Erro ao testar conexões Wars Lab.');
+    } finally {
+      setTesting(false);
     }
   };
 
@@ -381,7 +401,16 @@ export const WarsLabIntegrationTab: React.FC<WarsLabIntegrationTabProps> = ({
         </div>
 
         {!isReadOnly && (
-          <div className="flex justify-end pt-2">
+          <div className="flex flex-wrap justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={handleTestConnections}
+              disabled={testing}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold border border-teal-500/40 bg-teal-500/10 text-teal-700 dark:text-teal-300 hover:bg-teal-500/20 disabled:opacity-60 cursor-pointer"
+            >
+              <Activity className={`w-3.5 h-3.5 ${testing ? 'animate-spin' : ''}`} />
+              {testing ? 'Testando conexões...' : 'Testar Conexões (Entrada e Retorno)'}
+            </button>
             <button
               type="button"
               onClick={handleSave}
@@ -391,6 +420,31 @@ export const WarsLabIntegrationTab: React.FC<WarsLabIntegrationTabProps> = ({
               <Save className="w-3.5 h-3.5" />
               {saving ? 'Salvando...' : 'Salvar Configuração Wars Lab'}
             </button>
+          </div>
+        )}
+
+        {testResult && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 text-xs">
+            <div className={`p-3 rounded-lg border ${testResult.inbound?.ok ? 'border-emerald-500/30 bg-emerald-500/10' : 'border-amber-500/30 bg-amber-500/10'}`}>
+              <div className="font-bold mb-1">
+                1. Entrada (Wars Lab → Cerberus): {testResult.inbound?.ok ? 'OK' : 'PENDENTE'}
+              </div>
+              <p>{testResult.inbound?.mensagem}</p>
+              {fallbackInboundUrl.includes('localhost') && (
+                <p className="mt-1 text-[11px] text-amber-700 dark:text-amber-300">
+                  Atenção: a URL exibida usa <strong>localhost</strong>. No servidor Wars Lab, informe o IP/domínio real do Cerberus na rede.
+                </p>
+              )}
+            </div>
+            <div className={`p-3 rounded-lg border ${testResult.outbound?.ok ? 'border-emerald-500/30 bg-emerald-500/10' : 'border-rose-500/30 bg-rose-500/10'}`}>
+              <div className="font-bold mb-1">
+                2. Retorno (Cerberus → Wars Lab): {testResult.outbound?.ok ? 'CONECTADO' : 'FALHA'}
+              </div>
+              <p>{testResult.outbound?.mensagem}</p>
+              {testResult.outbound?.detalhe && (
+                <p className="mt-1 font-mono text-[10px] opacity-80 break-all">{testResult.outbound.detalhe}</p>
+              )}
+            </div>
           </div>
         )}
       </div>

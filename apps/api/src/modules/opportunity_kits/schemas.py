@@ -295,11 +295,12 @@ class OpportunityKitFinancialSummary(BaseModel):
     lucro_total_monitoramento: Optional[Decimal] = Field(default=Decimal(0))
     custo_mensal_bloco_7: Optional[Decimal] = Field(default=Decimal(0))
     
-    # ROI payback period in months (LOCACAO/COMODATO only)
+    # ROI / Payback period in months (LOCACAO/COMODATO only)
     roi_meses: Optional[float] = Field(default=0.0)
     roi_equipamento_meses: Optional[float] = Field(default=0.0)
     investimento_total: Optional[Decimal] = Field(default=Decimal(0))
     roi_denominador: Optional[Decimal] = Field(default=Decimal(0))
+    margem_lucro_mensal_pos_payback: Optional[Decimal] = Field(default=Decimal(0))
     # Granular tax/expense breakdown for Fechamento de Venda
     faturamento_total_venda: Optional[Decimal] = Field(default=Decimal(0))
     imposto_equip_loc: Optional[Decimal] = Field(default=Decimal(0))
@@ -333,6 +334,18 @@ class OpportunityKitFinancialSummary(BaseModel):
     valor_venda_minimo: Optional[Decimal] = Field(default=None)
     lucro_minimo: Optional[Decimal] = Field(default=None)
     margem_minima_resultante: Optional[Decimal] = Field(default=None)
+
+    # Informativo (Bloco 4 - Comodato/Locação, apenas demonstrativo)
+    info_venda_equip_bloco4: Optional[Decimal] = Field(default=None)
+    info_impostos_venda_equip_bloco4: Optional[Decimal] = Field(default=None)
+    info_lucro_equip_bloco4: Optional[Decimal] = Field(default=None)
+    info_margem_equip_bloco4: Optional[Decimal] = Field(default=None)
+    info_pis_equip_bloco4: Optional[Decimal] = Field(default=None)
+    info_cofins_equip_bloco4: Optional[Decimal] = Field(default=None)
+    info_csll_equip_bloco4: Optional[Decimal] = Field(default=None)
+    info_irpj_equip_bloco4: Optional[Decimal] = Field(default=None)
+    info_icms_equip_bloco4: Optional[Decimal] = Field(default=None)
+    info_iss_equip_bloco4: Optional[Decimal] = Field(default=None)
 
 
 class OpportunityKitItemFinancialSummary(BaseModel):

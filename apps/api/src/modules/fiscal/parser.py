@@ -436,38 +436,87 @@ class NFeXmlParser:
 
                 ibscbs_group = find_node_by_local_name(imposto_node, "IBSCBS")
                 if ibscbs_group is not None:
+                    def to_opt_dec(val: Optional[str]) -> Optional[float]:
+                        if val is None or str(val).strip() == "":
+                            return None
+                        return float(to_dec(val))
+
                     gibscbs_node = find_node_by_local_name(ibscbs_group, "gIBSCBS")
                     gibsuf_node = find_node_by_local_name(gibscbs_node, "gIBSUF") if gibscbs_node is not None else None
+                    gibsmun_node = find_node_by_local_name(gibscbs_node, "gIBSMun") if gibscbs_node is not None else None
                     gcbs_node = find_node_by_local_name(gibscbs_node, "gCBS") if gibscbs_node is not None else None
+                    gcredpres_node = find_node_by_local_name(ibscbs_group, "gCredPres")
+                    gtrib_gov_node = find_node_by_local_name(gibscbs_node, "gTribCompraGov") if gibscbs_node is not None else None
 
                     cst_ibscbs = get_child_text(ibscbs_group, "CST")
                     cclass_trib = get_child_text(ibscbs_group, "cClassTrib")
-                    vbc_ibscbs = float(to_dec(get_child_text(gibscbs_node, "vBC")))
-                    p_ibs_val = float(to_dec(get_child_text(gibsuf_node, "pIBSUF")))
-                    v_ibs_val = float(to_dec(get_child_text(gibscbs_node, "vIBS") or get_child_text(gibsuf_node, "vIBSUF")))
-                    p_cbs_val = float(to_dec(get_child_text(gcbs_node, "pCBS")))
-                    v_cbs_val = float(to_dec(get_child_text(gcbs_node, "vCBS")))
+                    vbc_ibscbs_opt = to_opt_dec(get_child_text(gibscbs_node, "vBC"))
+                    vbc_ibscbs = vbc_ibscbs_opt if vbc_ibscbs_opt is not None else 0.0
+
+                    p_ibs_uf_opt = to_opt_dec(get_child_text(gibsuf_node, "pIBSUF"))
+                    v_ibs_uf_opt = to_opt_dec(get_child_text(gibsuf_node, "vIBSUF"))
+                    p_ibs_mun_opt = to_opt_dec(get_child_text(gibsmun_node, "pIBSMun"))
+                    v_ibs_mun_opt = to_opt_dec(get_child_text(gibsmun_node, "vIBSMun"))
+                    v_ibs_tot_opt = to_opt_dec(get_child_text(gibscbs_node, "vIBS"))
+
+                    p_ibs_val = p_ibs_uf_opt if p_ibs_uf_opt is not None else 0.0
+                    v_ibs_uf_val = v_ibs_uf_opt if v_ibs_uf_opt is not None else 0.0
+                    v_ibs_mun_val = v_ibs_mun_opt if v_ibs_mun_opt is not None else 0.0
+                    v_ibs_val = v_ibs_tot_opt if v_ibs_tot_opt is not None else round(v_ibs_uf_val + v_ibs_mun_val, 2)
+
+                    p_cbs_opt = to_opt_dec(get_child_text(gcbs_node, "pCBS"))
+                    v_cbs_opt = to_opt_dec(get_child_text(gcbs_node, "vCBS"))
+                    p_cbs_val = p_cbs_opt if p_cbs_opt is not None else 0.0
+                    v_cbs_val = v_cbs_opt if v_cbs_opt is not None else 0.0
+
+                    gred_cbs = find_node_by_local_name(gcbs_node, "gRed") if gcbs_node is not None else None
+                    gred_uf = find_node_by_local_name(gibsuf_node, "gRed") if gibsuf_node is not None else None
+                    gdif_cbs = find_node_by_local_name(gcbs_node, "gDif") if gcbs_node is not None else None
+                    gdev_cbs = find_node_by_local_name(gcbs_node, "gDevTrib") if gcbs_node is not None else None
 
                     tributos_item["IBSCBS"] = {
                         "CST": cst_ibscbs,
                         "cClassTrib": cclass_trib,
                         "vBC": vbc_ibscbs,
+                        "vBC_present": vbc_ibscbs_opt is not None,
                         "gIBSCBS": {
                             "vBC": vbc_ibscbs,
                             "vIBS": v_ibs_val,
                             "pIBS": p_ibs_val,
                             "gIBSUF": {
                                 "pIBSUF": p_ibs_val,
-                                "vIBSUF": v_ibs_val
+                                "vIBSUF": v_ibs_uf_val,
+                                "pRedAliq": to_opt_dec(get_child_text(gred_uf, "pRedAliq")) if gred_uf is not None else None,
+                                "pAliqEfet": to_opt_dec(get_child_text(gred_uf, "pAliqEfet")) if gred_uf is not None else None,
+                            },
+                            "gIBSMun": {
+                                "pIBSMun": p_ibs_mun_opt if p_ibs_mun_opt is not None else 0.0,
+                                "vIBSMun": v_ibs_mun_val,
                             },
                             "gCBS": {
                                 "vBC": vbc_ibscbs,
                                 "pCBS": p_cbs_val,
-                                "vCBS": v_cbs_val
-                            }
-                        }
+                                "vCBS": v_cbs_val,
+                                "pRedAliq": to_opt_dec(get_child_text(gred_cbs, "pRedAliq")) if gred_cbs is not None else None,
+                                "pAliqEfet": to_opt_dec(get_child_text(gred_cbs, "pAliqEfet")) if gred_cbs is not None else None,
+                                "vDif": to_opt_dec(get_child_text(gdif_cbs, "vDif")) if gdif_cbs is not None else None,
+                                "vDevTrib": to_opt_dec(get_child_text(gdev_cbs, "vDevTrib")) if gdev_cbs is not None else None,
+                            },
+                            "gTribCompraGov": {
+                                "vTribIBSUF": to_opt_dec(get_child_text(gtrib_gov_node, "vTribIBSUF")),
+                                "vTribIBSMun": to_opt_dec(get_child_text(gtrib_gov_node, "vTribIBSMun")),
+                                "vTribCBS": to_opt_dec(get_child_text(gtrib_gov_node, "vTribCBS")),
+                            } if gtrib_gov_node is not None else None,
+                        },
+                        "gCredPres": {
+                            "cCredPres": get_child_text(gcredpres_node, "cCredPres"),
+                            "pCredPres": to_opt_dec(get_child_text(gcredpres_node, "pCredPres")),
+                            "vCredPres": to_opt_dec(get_child_text(gcredpres_node, "vCredPres")),
+                        } if gcredpres_node is not None else None,
                     }
                     tributos_item["vIBS"] = v_ibs_val
+                    tributos_item["vIBSUF"] = v_ibs_uf_val
+                    tributos_item["vIBSMun"] = v_ibs_mun_val
                     tributos_item["pIBS"] = p_ibs_val
                     tributos_item["vCBS"] = v_cbs_val
                     tributos_item["pCBS"] = p_cbs_val

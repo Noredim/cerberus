@@ -90,6 +90,14 @@ class PurchaseBudgetItem(Base):
     icms_percent = Column(Numeric(10, 4), nullable=False, default=0)
     difal_unitario = Column(Numeric(15, 4), nullable=False, default=0.0)
     st_unitario = Column(Numeric(15, 4), nullable=False, default=0.0)
+
+    # Estimativas IBS/CBS (Fase 3)
+    cbs_estimado = Column(Numeric(15, 4), nullable=False, default=0)
+    ibs_uf_estimado = Column(Numeric(15, 4), nullable=False, default=0)
+    ibs_mun_estimado = Column(Numeric(15, 4), nullable=False, default=0)
+    credito_cbs_estimado = Column(Numeric(15, 4), nullable=False, default=0)
+    credito_ibs_estimado = Column(Numeric(15, 4), nullable=False, default=0)
+    custo_liquido_estimado = Column(Numeric(15, 4), nullable=False, default=0)
     
     total_item = Column(Numeric(15, 4), nullable=False, default=0)
 

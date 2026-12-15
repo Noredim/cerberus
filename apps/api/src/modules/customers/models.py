@@ -44,6 +44,14 @@ class Customer(Base):
     # Relacionamentos com catálogo
     municipality_id = Column(String, ForeignKey("cities.id"))
     state_id = Column(String, ForeignKey("states.id"))
+
+    # Perfil Fiscal e IBS/CBS (LC 214/2025)
+    inscricao_estadual = Column(String(50), nullable=True)
+    municipio_ibge = Column(String(10), nullable=True)
+    contribuinte_ibscbs = Column(Boolean, default=False)
+    natureza_juridica_codigo = Column(String(20), nullable=True)
+    esfera_ente_publico = Column(String(30), nullable=True)  # UNIAO, ESTADO, DF, MUNICIPAL, CONSORCIO_PUBLICO, EMPRESA_PUBLICA_SEM
+    elegivel_art_144_ii = Column(Boolean, default=False)
     
     # Dados completos da Ficha Cadastral (PF/PJ, Representantes, Local Monitorado, Contatos de Emergência, Anexos)
     ficha_cadastral_data = Column(JSONB, nullable=True)

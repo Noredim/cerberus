@@ -78,6 +78,24 @@ export interface Product {
     data_ultimo_preco?: string | null;
     correlated_product_id?: string | null;
     inside_stocks?: ProductInsideStock[];
+    ibscbs_enquadramento?: IbsCbsProductEnquadramento | null;
+}
+
+export interface IbsCbsProductEnquadramento {
+    ncm_codigo?: string | null;
+    nbs_codigo?: string | null;
+    origem_ncm: string;
+    inside_ncm?: string | null;
+    evidencia_status: string;
+    cst_codigo?: string | null;
+    cclasstrib_codigo?: string | null;
+    ccredpres_codigo?: string | null;
+    regra_matriz_id?: string | null;
+    regra_matriz_descricao?: string | null;
+    aliquota_2026_total: number;
+    aliquota_2027_cbs: number;
+    aliquota_2027_ibs: number;
+    aliquota_2027_total: number;
 }
 
 export interface ProductInsideStock {

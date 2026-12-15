@@ -54,6 +54,13 @@ class CompanyTaxProfileBase(BaseModel):
     regime_iss: str = "FIXO"
     regime_icms: str = "NAO_APLICA"
     perfil_tarifario_st: bool = True
+    contribuinte_ibscbs: Optional[bool] = False
+    regime_apuracao_ibscbs: Optional[str] = "REGULAR"
+    optante_simples_regular_ibscbs: Optional[bool] = False
+    vigencia_opcao_ibscbs_inicio: Optional[date] = None
+    vigencia_opcao_ibscbs_fim: Optional[date] = None
+    municipio_ibge: Optional[str] = None
+    cnpj_matriz_vinculo: Optional[str] = None
     observacoes: Optional[str] = None
 
 class CompanyTaxProfileOut(CompanyTaxProfileBase):
