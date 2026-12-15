@@ -100,6 +100,7 @@ class OpportunityKitBase(BaseModel):
     codigo_service: Optional[int] = None
     ativo: bool = True
     is_express_exclusive: bool = False
+    mostrar_produtos_proposta: bool = False
     quantidade_kits: int = Field(default=1)
     tipo_contrato: str
     tipo_precificacao: Optional[str] = Field(default="DINAMICO_CUSTO")
@@ -188,6 +189,7 @@ class OpportunityKitUpdate(BaseModel):
     valor_locacao_mensal_fixo: Optional[Decimal] = None
     considerar_st_ou_difal: Optional[str] = None
     forma_execucao: Optional[str] = None
+    mostrar_produtos_proposta: Optional[bool] = None
     
     prazo_contrato_meses: Optional[int] = None
     prazo_instalacao_meses: Optional[int] = None

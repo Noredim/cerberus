@@ -2040,6 +2040,7 @@ export function SalesBudgetForm() {
           const clonePayload = {
             nome_kit: raw.nome_kit || vk.nome_kit || 'Kit Personalizado',
             descricao_kit: raw.descricao_kit || null,
+            mostrar_produtos_proposta: Boolean(raw.mostrar_produtos_proposta),
             quantidade_kits: raw.quantidade_kits || 1,
             tipo_contrato: raw.tipo_contrato || 'VENDA_EQUIPAMENTOS',
             prazo_contrato_meses: raw.prazo_contrato_meses || 36,

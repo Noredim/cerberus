@@ -373,6 +373,7 @@ interface KitFormValues {
   margem_minima_desejada?: number | '';
   codigo_service?: number | '';
   ativo?: boolean;
+  mostrar_produtos_proposta?: boolean;
 }
 
 export interface OpportunityKitFormProps {
@@ -581,6 +582,7 @@ export const OpportunityKitForm = ({
     margem_minima_desejada: '',
     codigo_service: '',
     ativo: true,
+    mostrar_produtos_proposta: false,
   });
 
   const hasInitializedDefaultTeam = useRef(false);
@@ -738,6 +740,7 @@ export const OpportunityKitForm = ({
       data.custo_monitoramento_unitario = data.custo_monitoramento_unitario ?? 0;
       data.considerar_st_ou_difal = data.considerar_st_ou_difal || 'DIFAL';
       data.forma_execucao = data.forma_execucao || 'H. NORMAL';
+      data.mostrar_produtos_proposta = Boolean(data.mostrar_produtos_proposta);
 
       if (initialSalesTeamId || opportunitySalesTeamId) {
         const effTeamId = initialSalesTeamId || opportunitySalesTeamId;
@@ -3136,6 +3139,22 @@ export const OpportunityKitForm = ({
                   </select>
                 </div>
               )}
+              <div className="md:col-span-2 pt-2">
+                <label className="flex items-start gap-3 p-3 rounded-lg border border-border-subtle bg-bg-deep/50 cursor-pointer hover:border-brand-primary/50 transition-colors">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(form.mostrar_produtos_proposta)}
+                    onChange={(e) => handleInputChange('mostrar_produtos_proposta', e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-border-strong text-brand-primary focus:ring-brand-primary/50"
+                  />
+                  <div>
+                    <span className="block text-sm font-semibold text-text-primary">Mostrar produtos na proposta</span>
+                    <span className="block text-xs text-text-muted">
+                      Quando marcado, ao imprimir a proposta comercial serão exibidos os equipamentos e suas quantidades relacionadas dentro deste kit. Se desmarcado, exibe apenas o nome e o valor da recorrência mensal.
+                    </span>
+                  </div>
+                </label>
+              </div>
             </div>
 
             {/* Pricing Mode Selection (Dynamic by Cost vs Fixed Selling Price) */}

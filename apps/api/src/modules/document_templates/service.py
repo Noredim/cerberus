@@ -1242,6 +1242,31 @@ def build_commercial_proposal_full(budget: SalesBudget, db: Session) -> dict:
     locacao_html = ""
     total_locacao_mensal = 0.0
 
+    def _format_kit_equipments_html(kit_obj, qtd_kit_val: float) -> str:
+        if not getattr(kit_obj, "mostrar_produtos_proposta", False):
+            return ""
+        lines = []
+        for it in (getattr(kit_obj, "items", None) or []):
+            if not getattr(it, "product_id", None):
+                continue
+            eq_qty = float(getattr(it, "quantidade_no_kit", 1) or 1) * float(qtd_kit_val or 1)
+            qty_str = str(int(eq_qty)) if eq_qty.is_integer() else f"{eq_qty:.2f}"
+            prod_obj = getattr(it, "product", None)
+            prod_name = (
+                getattr(prod_obj, "nome", None)
+                or getattr(it, "descricao_item", None)
+                or "Equipamento"
+            ).strip()
+            lines.append(f'<li style="margin: 1px 0;">{qty_str}x {prod_name}</li>')
+        if not lines:
+            return ""
+        return (
+            '<ul style="margin: 4px 0 0 0; padding-left: 16px; font-size: 10.5px; '
+            'font-weight: 400; color: #475569; list-style-type: disc;">'
+            + "".join(lines)
+            + "</ul>"
+        )
+
     if has_locacao:
         locacao_rows = ""
         processed_locacao_kit_ids = set()
@@ -1252,6 +1277,7 @@ def build_commercial_proposal_full(budget: SalesBudget, db: Session) -> dict:
             kits_in_grp = [k for k in locacao_kits if str(k.id) in grp_kit_ids]
             if kits_in_grp:
                 tot_grp_mensal = 0.0
+                grp_equipments_html = ""
                 for k in kits_in_grp:
                     try:
                         fin = kit_service.calculate_financials(k, tenant_id=budget.tenant_id, sales_budget_id=str(budget.id))
@@ -1268,6 +1294,7 @@ def build_commercial_proposal_full(budget: SalesBudget, db: Session) -> dict:
 
                     mensal_tot = mensal_unit * qtd_kit
                     tot_grp_mensal += mensal_tot
+                    grp_equipments_html += _format_kit_equipments_html(k, qtd_kit)
                     processed_locacao_kit_ids.add(str(k.id))
 
                 total_locacao_mensal += tot_grp_mensal
@@ -1275,7 +1302,7 @@ def build_commercial_proposal_full(budget: SalesBudget, db: Session) -> dict:
 
                 locacao_rows += f"""
                 <tr style="border-bottom: 1px solid #e2e8f0;">
-                    <td style="padding: 8px 12px; font-weight: 600; color: #0f172a;">{nome_grp}</td>
+                    <td style="padding: 8px 12px; font-weight: 600; color: #0f172a;">{nome_grp}{grp_equipments_html}</td>
                     <td style="padding: 8px 12px; text-align: right; font-weight: 700; color: #0f172a; white-space: nowrap;">{format_currency(tot_grp_mensal)} mensal</td>
                 </tr>
                 """
@@ -1305,10 +1332,11 @@ def build_commercial_proposal_full(budget: SalesBudget, db: Session) -> dict:
             if qtd_kit > 1:
                 qtd_fmt = int(qtd_kit) if qtd_kit.is_integer() else f"{qtd_kit:.2f}"
                 kit_label = f"{kit_label} (Qtd: {qtd_fmt})"
+            kit_equipments_html = _format_kit_equipments_html(k, qtd_kit)
 
             locacao_rows += f"""
             <tr style="border-bottom: 1px solid #e2e8f0;">
-                <td style="padding: 8px 12px; font-weight: 600; color: #0f172a;">{kit_label}</td>
+                <td style="padding: 8px 12px; font-weight: 600; color: #0f172a;">{kit_label}{kit_equipments_html}</td>
                 <td style="padding: 8px 12px; text-align: right; font-weight: 700; color: #0f172a; white-space: nowrap;">{format_currency(mensal_tot)} mensal</td>
             </tr>
             """
