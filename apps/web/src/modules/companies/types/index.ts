@@ -114,8 +114,15 @@ export interface CNPJLookupResult {
         atividadePrincipal: CNPJActivity[];
         atividadesSecundarias: CNPJActivity[];
         qsa: any[];
-        simples: { optante: boolean };
-        simei: { optante: boolean };
+        simples: { optante: boolean; data_opcao?: string; data_exclusao?: string; ultima_atualizacao?: string };
+        simei: { optante: boolean; data_opcao?: string; data_exclusao?: string; ultima_atualizacao?: string };
+        dataSituacao?: string;
+        motivoSituacao?: string;
+        efr?: string;
+        situacaoEspecial?: string;
+        dataSituacaoEspecial?: string;
+        ultimaAtualizacao?: string;
+        rawJson?: Record<string, any>;
     };
     providerMeta: {
         fromCache: boolean;

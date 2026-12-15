@@ -179,6 +179,9 @@ const SupplierForm: React.FC = () => {
                 }
             }
 
+            const isSimples = Boolean(result.simples?.optante);
+            const isSimei = Boolean(result.simei?.optante);
+
             setFormData((prev: any) => ({
                 ...prev,
                 razao_social: result.razaoSocial || prev.razao_social,
@@ -191,7 +194,18 @@ const SupplierForm: React.FC = () => {
                 bairro: result.endereco?.bairro || prev.bairro,
                 cep: result.endereco?.cep || prev.cep,
                 state_id: state?.id || prev.state_id,
-                municipality_id: cityId || prev.municipality_id
+                municipality_id: cityId || prev.municipality_id,
+                forma_apuracao_ibscbs: isSimei ? 'MEI' : isSimples ? 'SIMPLES_DAS' : 'REGULAR',
+                crt: (isSimples || isSimei) ? '1' : '3',
+                simples_optante: isSimples,
+                simples_data_opcao: result.simples?.data_opcao || prev.simples_data_opcao,
+                simei_optante: isSimei,
+                situacao_cadastral: result.situacaoCadastral || prev.situacao_cadastral,
+                data_situacao: result.dataSituacao || prev.data_situacao,
+                motivo_situacao: result.motivoSituacao || prev.motivo_situacao,
+                situacao_especial: result.situacaoEspecial || prev.situacao_especial,
+                efr: result.efr || prev.efr,
+                rfb_raw_json: result.rawJson || undefined,
             }));
 
         } catch (err: any) {
@@ -500,6 +514,38 @@ const SupplierForm: React.FC = () => {
                                                     />
                                                 </div>
                                             </div>
+                                            {((formData as any).situacao_cadastral || (formData as any).simples_optante !== undefined || (formData as any).efr) && (
+                                                <div className="rounded-lg border border-border-subtle bg-bg-deep p-3 text-xs space-y-2">
+                                                    <div className="flex flex-wrap items-center gap-2">
+                                                        <span className="font-bold text-text-muted uppercase">Dados Receita Federal (RFB):</span>
+                                                        {(formData as any).situacao_cadastral && (
+                                                            <span className={`px-2 py-0.5 rounded font-semibold ${String((formData as any).situacao_cadastral).toUpperCase() === 'ATIVA' ? 'bg-emerald-500/15 text-emerald-600' : 'bg-red-500/15 text-red-600'}`}>
+                                                                Situação: {(formData as any).situacao_cadastral}
+                                                            </span>
+                                                        )}
+                                                        {(formData as any).simples_optante && (
+                                                            <span className="px-2 py-0.5 rounded bg-sky-500/15 text-sky-600 font-semibold">
+                                                                Simples Nacional {(formData as any).simples_data_opcao ? `(desde ${(formData as any).simples_data_opcao})` : ''}
+                                                            </span>
+                                                        )}
+                                                        {(formData as any).simei_optante && (
+                                                            <span className="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-600 font-semibold">
+                                                                Optante SIMEI / MEI
+                                                            </span>
+                                                        )}
+                                                        {(formData as any).efr && (
+                                                            <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-600 font-semibold">
+                                                                EFR: {(formData as any).efr}
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                    {((formData as any).situacao_cadastral && String((formData as any).situacao_cadastral).toUpperCase() !== 'ATIVA') || (formData as any).situacao_especial ? (
+                                                        <p className="text-red-600 font-medium">
+                                                            Alerta cadastral RFB: {(formData as any).motivo_situacao || (formData as any).situacao_especial || 'Situação cadastral irregular — verificar elegibilidade de crédito IBS/CBS.'}
+                                                        </p>
+                                                    ) : null}
+                                                </div>
+                                            )}
                                         </div>
                                     </div>
                                 </motion.div>

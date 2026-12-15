@@ -741,8 +741,36 @@ export const ApuracaoAssistidaPage: React.FC = () => {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-border-subtle">
-                      <tr><td className="p-2">Declarado no XML</td><td className="p-2 text-right font-mono">{fmtBRL(selectedDetail.resumo.xml_cbs)}</td><td className="p-2 text-right font-mono">{fmtBRL(selectedDetail.resumo.xml_ibs)}</td></tr>
-                      <tr><td className="p-2">Calculado pelo Cerberus</td><td className="p-2 text-right font-mono">{fmtBRL(selectedDetail.resumo.cerberus_cbs)}</td><td className="p-2 text-right font-mono">{fmtBRL(selectedDetail.resumo.cerberus_ibs)}</td></tr>
+                      <tr>
+                        <td className="p-2">Declarado no XML</td>
+                        <td className="p-2 text-right font-mono">
+                          {fmtBRL(selectedDetail.resumo.xml_cbs)}
+                          {selectedDetail.validacao_rtc?.xml_p_cbs > 0 && (
+                            <span className="ml-1 text-[10px] text-text-muted">({Number(selectedDetail.validacao_rtc.xml_p_cbs).toFixed(2)}%)</span>
+                          )}
+                        </td>
+                        <td className="p-2 text-right font-mono">
+                          {fmtBRL(selectedDetail.resumo.xml_ibs)}
+                          {selectedDetail.validacao_rtc?.xml_p_ibs > 0 && (
+                            <span className="ml-1 text-[10px] text-text-muted">({Number(selectedDetail.validacao_rtc.xml_p_ibs).toFixed(2)}%)</span>
+                          )}
+                        </td>
+                      </tr>
+                      <tr>
+                        <td className="p-2">Calculado pelo Cerberus</td>
+                        <td className="p-2 text-right font-mono">
+                          {fmtBRL(selectedDetail.resumo.cerberus_cbs)}
+                          {selectedDetail.validacao_rtc && (
+                            <span className="ml-1 text-[10px] text-text-muted">({Number(selectedDetail.validacao_rtc.cerberus_p_cbs || 0).toFixed(2)}%)</span>
+                          )}
+                        </td>
+                        <td className="p-2 text-right font-mono">
+                          {fmtBRL(selectedDetail.resumo.cerberus_ibs)}
+                          {selectedDetail.validacao_rtc && (
+                            <span className="ml-1 text-[10px] text-text-muted">({Number(selectedDetail.validacao_rtc.cerberus_p_ibs || 0).toFixed(2)}%)</span>
+                          )}
+                        </td>
+                      </tr>
                       <tr><td className="p-2">Crédito Estimado (Compra)</td><td className="p-2 text-right font-mono">{fmtBRL(selectedDetail.resumo.credito_estimado_cbs)}</td><td className="p-2 text-right font-mono">{fmtBRL(selectedDetail.resumo.credito_estimado_ibs)}</td></tr>
                       <tr><td className="p-2">Oficial A Apropriar</td><td className="p-2 text-right font-mono">{fmtBRL(selectedDetail.resumo.cbs_oficial_a_apropriar)}</td><td className="p-2 text-right font-mono">{fmtBRL(selectedDetail.resumo.ibs_oficial_a_apropriar)}</td></tr>
                       <tr><td className="p-2">Oficial Disponível</td><td className="p-2 text-right font-mono">{fmtBRL(selectedDetail.resumo.cbs_oficial_disponivel)}</td><td className="p-2 text-right font-mono">{fmtBRL(selectedDetail.resumo.ibs_oficial_disponivel)}</td></tr>
@@ -751,16 +779,24 @@ export const ApuracaoAssistidaPage: React.FC = () => {
                     </tbody>
                   </table>
                   {selectedDetail.validacao_rtc && (
-                    <div className="p-3 rounded border border-teal-500/30 bg-teal-500/5 space-y-1">
+                    <div className="p-3 rounded border border-teal-500/30 bg-teal-500/5 space-y-2">
                       <div className="flex justify-between font-bold text-teal-700 dark:text-teal-300">
                         <span>Validação Calculadora Oficial RFB (RTC)</span>
-                        <span>{selectedDetail.validacao_rtc.conforme_rfb ? 'CONFORME' : 'DIVERGÊNCIA'}</span>
+                        <span>{selectedDetail.validacao_rtc.conforme_rfb && selectedDetail.validacao_rtc.conforme_xml_rfb ? 'CONFORME' : 'DIVERGÊNCIA'}</span>
                       </div>
                       <div className="grid grid-cols-3 gap-2 font-mono">
-                        <div>CBS RFB: {fmtBRL(selectedDetail.validacao_rtc.rtc_cbs)}</div>
-                        <div>IBS RFB: {fmtBRL(selectedDetail.validacao_rtc.rtc_ibs)}</div>
+                        <div>CBS RFB: {fmtBRL(selectedDetail.validacao_rtc.rtc_cbs)} ({Number(selectedDetail.validacao_rtc.rtc_p_cbs || 0).toFixed(2)}%)</div>
+                        <div>IBS RFB: {fmtBRL(selectedDetail.validacao_rtc.rtc_ibs)} ({Number(selectedDetail.validacao_rtc.rtc_p_ibs || 0).toFixed(2)}%)</div>
                         <div>IS RFB: {fmtBRL(selectedDetail.validacao_rtc.rtc_imposto_seletivo)}</div>
                       </div>
+                      <div className="text-[10px] text-text-muted font-mono">
+                        Base LC 214/2025: {fmtBRL(selectedDetail.validacao_rtc.base_lc214)} | Base XML: {fmtBRL(selectedDetail.validacao_rtc.base_xml)}
+                      </div>
+                      {selectedDetail.validacao_rtc.descricao_legislacao && (
+                        <div className="p-2 rounded bg-surface border border-border-subtle text-[11px] leading-relaxed text-text-primary">
+                          <strong>Enquadramento Legal:</strong> {selectedDetail.validacao_rtc.descricao_legislacao}
+                        </div>
+                      )}
                     </div>
                   )}
                 </>

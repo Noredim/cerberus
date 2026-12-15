@@ -24,11 +24,17 @@ class CustomerService:
                 detail="Já existe um cliente cadastrado com este CNPJ."
             )
 
+        data = payload.model_dump()
+        raw_json = data.pop("rfb_raw_json", None)
         customer = Customer(
             tenant_id=tenant_id,
-            **payload.model_dump()
+            **data
         )
         self.db.add(customer)
+        self.db.flush()
+        if raw_json:
+            from src.modules.ibscbs.rfb_enrichment_service import apply_receitaws_to_customer
+            apply_receitaws_to_customer(self.db, customer, raw_json, commit=False)
         self.db.commit()
         self.db.refresh(customer)
         return customer
@@ -95,8 +101,12 @@ class CustomerService:
             return None
         
         update_data = payload.model_dump(exclude_unset=True)
+        raw_json = update_data.pop("rfb_raw_json", None)
         for field, value in update_data.items():
             setattr(customer, field, value)
+        if raw_json:
+            from src.modules.ibscbs.rfb_enrichment_service import apply_receitaws_to_customer
+            apply_receitaws_to_customer(self.db, customer, raw_json, commit=False)
             
         self.db.commit()
         self.db.refresh(customer)

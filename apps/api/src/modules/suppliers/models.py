@@ -3,7 +3,7 @@ from sqlalchemy.orm import relationship
 from src.core.base import Base
 from datetime import datetime
 import uuid
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import UUID, JSONB
 
 class Supplier(Base):
     __tablename__ = "suppliers"
@@ -43,6 +43,22 @@ class Supplier(Base):
     fonte_confirmacao_ibscbs = Column(String(100), nullable=True)
     data_consulta_ibscbs = Column(DateTime(timezone=True), nullable=True)
     cnpj_matriz_vinculo = Column(String(20), nullable=True)
+
+    # Dados ReceitaWS (Simples, SIMEI, Situação, EFR)
+    simples_optante = Column(Boolean, nullable=True)
+    simples_data_opcao = Column(Date, nullable=True)
+    simples_data_exclusao = Column(Date, nullable=True)
+    simei_optante = Column(Boolean, nullable=True)
+    simei_data_opcao = Column(Date, nullable=True)
+    simei_data_exclusao = Column(Date, nullable=True)
+    situacao_cadastral = Column(String(50), nullable=True)
+    data_situacao = Column(Date, nullable=True)
+    motivo_situacao = Column(String(255), nullable=True)
+    situacao_especial = Column(String(150), nullable=True)
+    data_situacao_especial = Column(Date, nullable=True)
+    efr = Column(String(150), nullable=True)
+    rfb_ultima_atualizacao = Column(DateTime(timezone=True), nullable=True)
+    rfb_raw_json = Column(JSONB, nullable=True)
     
     # Status e Auditoria
     active = Column(Boolean, default=True)

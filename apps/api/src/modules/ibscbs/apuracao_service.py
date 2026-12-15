@@ -113,9 +113,17 @@ def _resolve_supplier_snapshot(
         if not prof:
             prof = q.order_by(SupplierTaxProfile.created_at.desc()).first()
 
-    enq_cerberus = prof.regime_tributario if prof else None
-    fonte = (prof.fonte if prof and hasattr(prof, "fonte") else None) or ("CADASTRO_FORNECEDOR" if prof else ("XML_NFE" if crt_xml else "NAO_INFORMADO"))
+    enq_cerberus = (getattr(prof, "regime_tributario", None) or getattr(prof, "regime_geral", None)) if prof else None
+    fonte = (getattr(prof, "fonte", None) or getattr(prof, "fonte_confirmacao", None)) if prof else None
     vigencia = prof.vigencia_inicio.isoformat() if prof and prof.vigencia_inicio else None
+
+    if not enq_cerberus and sup and (sup.simples_optante is not None or sup.simei_optante is not None):
+        enq_cerberus = "SIMPLES_NACIONAL" if (sup.simples_optante or sup.simei_optante) else "REGULAR"
+        fonte = sup.fonte_confirmacao_ibscbs or "RECEITAWS"
+        vigencia = sup.simples_data_opcao.isoformat() if sup.simples_data_opcao else None
+
+    if not fonte:
+        fonte = "CADASTRO_FORNECEDOR" if prof else ("XML_NFE" if crt_xml else "NAO_INFORMADO")
 
     divergencia = False
     if crt_xml in ("1", "2") and enq_cerberus == "REGULAR":
@@ -227,7 +235,26 @@ def sync_fiscal_document_to_assisted(
         cred_est_ibs = Decimal("0.00")
 
         if items:
+            tot_vprod = sum((_d(getattr(it, "vProd", 0)) for it in items), Decimal("0.00"))
+            sum_item_frete = sum((_d(getattr(it, "vFrete", 0)) for it in items), Decimal("0.00"))
+            sum_item_seg = sum((_d(getattr(it, "vSeg", 0)) for it in items), Decimal("0.00"))
+            sum_item_desc = sum((_d(getattr(it, "vDesc", 0)) for it in items), Decimal("0.00"))
+            sum_item_icms = sum((_d(getattr(it, "vICMS", 0)) for it in items), Decimal("0.00"))
+            sum_item_ipi = sum((_d(getattr(it, "vIPI", 0)) for it in items), Decimal("0.00"))
+            sum_item_pis = sum((_d(getattr(it, "vPIS", 0)) for it in items), Decimal("0.00"))
+            sum_item_cofins = sum((_d(getattr(it, "vCOFINS", 0)) for it in items), Decimal("0.00"))
+
+            hdr_frete = _d(fiscal_doc.vFrete) if sum_item_frete == 0 and _d(fiscal_doc.vFrete) > 0 else Decimal("0.00")
+            hdr_seg = _d(fiscal_doc.vSeg) if sum_item_seg == 0 and _d(fiscal_doc.vSeg) > 0 else Decimal("0.00")
+            hdr_desc = _d(fiscal_doc.vDesc) if sum_item_desc == 0 and _d(fiscal_doc.vDesc) > 0 else Decimal("0.00")
+            hdr_icms = _d(fiscal_doc.vICMS) if sum_item_icms == 0 and _d(fiscal_doc.vICMS) > 0 else Decimal("0.00")
+            hdr_ipi = _d(fiscal_doc.vIPI) if sum_item_ipi == 0 and _d(fiscal_doc.vIPI) > 0 else Decimal("0.00")
+            hdr_pis = _d(fiscal_doc.vPIS) if sum_item_pis == 0 and _d(fiscal_doc.vPIS) > 0 else Decimal("0.00")
+            hdr_cofins = _d(fiscal_doc.vCOFINS) if sum_item_cofins == 0 and _d(fiscal_doc.vCOFINS) > 0 else Decimal("0.00")
+
             for idx, it in enumerate(items, start=1):
+                it_vprod = _d(getattr(it, "vProd", 0))
+                ratio = (it_vprod / tot_vprod) if tot_vprod > 0 else Decimal("0.00")
                 inp = IbsCbsItemInput(
                     item_id=str(idx),
                     ncm_codigo=getattr(it, "NCM", None),
@@ -236,14 +263,14 @@ def sync_fiscal_document_to_assisted(
                     regime_emitente=regime_emit,
                     condicao_adquirente="PADRAO",
                     data_fato_gerador=dt_op,
-                    valor_mercadoria=_d(getattr(it, "vProd", 0)),
-                    frete_fornecedor=_d(getattr(it, "vFrete", 0)),
-                    seguro=_d(getattr(it, "vSeg", 0)),
-                    descontos_incondicionais=_d(getattr(it, "vDesc", 0)),
-                    icms=_d(getattr(it, "vICMS", 0)),
-                    ipi=_d(getattr(it, "vIPI", 0)),
-                    pis=_d(getattr(it, "vPIS", 0)),
-                    cofins=_d(getattr(it, "vCOFINS", 0)),
+                    valor_mercadoria=it_vprod,
+                    frete_fornecedor=_d(getattr(it, "vFrete", 0)) + (hdr_frete * ratio),
+                    seguro=_d(getattr(it, "vSeg", 0)) + (hdr_seg * ratio),
+                    descontos_incondicionais=_d(getattr(it, "vDesc", 0)) + (hdr_desc * ratio),
+                    icms=_d(getattr(it, "vICMS", 0)) + (hdr_icms * ratio),
+                    ipi=Decimal("0.00"),
+                    pis=_d(getattr(it, "vPIS", 0)) + (hdr_pis * ratio),
+                    cofins=_d(getattr(it, "vCOFINS", 0)) + (hdr_cofins * ratio),
                 )
                 calc = calcular_item_ibscbs(inp, rates, rules)
                 c_val = _d(calc["valores"]["cbs"])
@@ -266,7 +293,7 @@ def sync_fiscal_document_to_assisted(
                 seguro=_d(fiscal_doc.vSeg),
                 descontos_incondicionais=_d(fiscal_doc.vDesc),
                 icms=_d(fiscal_doc.vICMS),
-                ipi=_d(fiscal_doc.vIPI),
+                ipi=Decimal("0.00"),
                 pis=_d(fiscal_doc.vPIS),
                 cofins=_d(fiscal_doc.vCOFINS),
             )
@@ -352,6 +379,12 @@ def sync_fiscal_document_to_assisted(
 
 
 def backfill_assisted_documents(db: Session, tenant_id: str) -> Dict[str, int]:
+    from src.modules.ibscbs.models import IbsCbsRateCalendar
+    from src.modules.ibscbs.seed import seed_ibscbs_official_tables
+
+    if db.query(IbsCbsRateCalendar.id).filter(IbsCbsRateCalendar.tenant_id == tenant_id).first() is None:
+        seed_ibscbs_official_tables(db, tenant_id)
+
     docs = (
         db.query(FiscalDocument)
         .filter(FiscalDocument.tenant_id == tenant_id)

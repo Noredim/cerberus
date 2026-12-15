@@ -368,21 +368,110 @@ def list_documents(
 def _rtc_validate_doc(doc: IbsCbsAssistedDocument) -> Optional[Dict[str, Any]]:
     try:
         from src.modules.fiscal.models import FiscalDocument
+        from src.modules.ibscbs.apuracao_service import _extract_xml_ibscbs_and_crt
         from src.modules.ibscbs.rtc_client import compare_item_with_rtc
+        import xml.etree.ElementTree as ET
 
         fdoc = doc._sa_instance_state.session.query(FiscalDocument).filter(
             FiscalDocument.id == doc.fiscal_document_id
         ).first()
-        base = _d(fdoc.vProd or fdoc.vNF) if fdoc else Decimal("0.00")
+        if not fdoc:
+            return None
+
+        # Base legal LC 214/2025 Art. 12: mercadoria + frete + seguro + outros - desconto - ICMS - PIS - COFINS
+        base_lc214 = max(
+            Decimal("0.00"),
+            _r2(
+                _d(fdoc.vProd or fdoc.vNF)
+                + _d(fdoc.vFrete)
+                + _d(fdoc.vSeg)
+                + _d(fdoc.vOutro)
+                - _d(fdoc.vDesc)
+                - _d(fdoc.vICMS)
+                - _d(fdoc.vPIS)
+                - _d(fdoc.vCOFINS)
+            ),
+        )
+
+        # Extrair vBCIBSCBS e alíquotas do XML quando presentes
+        xml_bc = Decimal("0.00")
+        xml_p_cbs = Decimal("0.00")
+        xml_p_ibs = Decimal("0.00")
+        if fdoc.xml_raw:
+            try:
+                root = ET.fromstring(fdoc.xml_raw)
+                for el in root.iter():
+                    tag = el.tag.split("}")[-1]
+                    if tag == "vBCIBSCBS" and el.text:
+                        xml_bc = _d(el.text)
+                    elif tag == "pCBS" and el.text and xml_p_cbs == 0:
+                        xml_p_cbs = _d(el.text)
+                    elif tag in ("pIBSUF", "pIBSMun") and el.text:
+                        xml_p_ibs += _d(el.text)
+            except Exception:
+                pass
+        if xml_bc == 0 and (_d(doc.xml_cbs) > 0 or _d(doc.xml_ibs) > 0):
+            xml_bc = base_lc214
+
         ano = doc.dh_emi.year if doc.dh_emi else 2027
-        return compare_item_with_rtc(
-            base_calculo=base,
+        cmp_res = compare_item_with_rtc(
+            base_calculo=base_lc214,
             ano=ano,
             cclasstrib_codigo="000001",
             ncm_codigo=None,
             cerberus_cbs=_d(doc.cerberus_cbs),
             cerberus_ibs=_d(doc.cerberus_ibs),
         )
+
+        rtc_p_cbs = 0.90 if ano <= 2026 else (10.40 if ano == 2027 else 8.80)
+        rtc_p_ibs = 0.10 if ano <= 2027 else 17.70
+        cerb_p_cbs = float(_r2((_d(doc.cerberus_cbs) / base_lc214 * Decimal("100")) if base_lc214 > 0 else Decimal("0")))
+        cerb_p_ibs = float(_r2((_d(doc.cerberus_ibs) / base_lc214 * Decimal("100")) if base_lc214 > 0 else Decimal("0")))
+        if xml_p_cbs == 0 and xml_bc > 0 and _d(doc.xml_cbs) > 0:
+            xml_p_cbs = _r2(_d(doc.xml_cbs) / xml_bc * Decimal("100"))
+        if xml_p_ibs == 0 and xml_bc > 0 and _d(doc.xml_ibs) > 0:
+            xml_p_ibs = _r2(_d(doc.xml_ibs) / xml_bc * Decimal("100"))
+
+        xml_cbs_val = _d(doc.xml_cbs)
+        xml_ibs_val = _d(doc.xml_ibs)
+        rtc_cbs_val = _d(cmp_res["rtc_cbs"])
+        rtc_ibs_val = _d(cmp_res["rtc_ibs"])
+
+        motivos: List[str] = []
+        if doc.perspectiva == "COMPRA" and doc.perfil_tributario_codigo == "SIMPLES_NACIONAL":
+            motivos.append(
+                "Fornecedor optante pelo Simples Nacional (CRT 1/2 — Art. 41 da LC 214/2025): em 2026/transição o destaque no XML pode ser dispensado ou reduzido, enquanto o cálculo de referência mostra a alíquota padrão."
+            )
+        if xml_cbs_val == 0 and xml_ibs_val == 0:
+            motivos.append(
+                "XML sem destaque das tags <IBSCBS> (NT 2025.002): na fase de transição/testes de 2026 (Art. 346 da LC 214/2025), nem todos os emissores estão destacando os campos no XML, mas o Cerberus e a RFB apuram a referência legal."
+            )
+        elif abs(xml_bc - base_lc214) > Decimal("0.05") and xml_bc > 0:
+            motivos.append(
+                f"Divergência de Base de Cálculo (Art. 12 da LC 214/2025): o XML informou base de R$ {float(xml_bc):.2f}, enquanto a base legal apurada (mercadoria + frete/despesas − descontos − ICMS/PIS/COFINS) é R$ {float(base_lc214):.2f}."
+            )
+        if not cmp_res["conforme_rfb"]:
+            motivos.append(
+                f"Diferença entre Cerberus e Calculadora RFB (Art. 12 / Art. 346 da LC 214/2025): verifique se o calendário de alíquotas e os itens da nota já foram reprocessados ('Sincronizar Notas')."
+            )
+        if not motivos and abs(xml_cbs_val - rtc_cbs_val) <= Decimal("0.02") and abs(xml_ibs_val - rtc_ibs_val) <= Decimal("0.02"):
+            motivos.append(
+                "100% Conforme com a legislação vigente (Art. 12 e Art. 346 da LC 214/2025): base de cálculo 'por fora' sem ICMS/PIS/COFINS e alíquotas-teste 2026 de 0,90% (CBS) e 0,10% (IBS)."
+            )
+
+        cmp_res.update({
+            "base_lc214": float(base_lc214),
+            "base_xml": float(xml_bc),
+            "xml_p_cbs": float(xml_p_cbs),
+            "xml_p_ibs": float(xml_p_ibs),
+            "cerberus_p_cbs": cerb_p_cbs,
+            "cerberus_p_ibs": cerb_p_ibs,
+            "rtc_p_cbs": rtc_p_cbs,
+            "rtc_p_ibs": rtc_p_ibs,
+            "conforme_xml_rfb": abs(xml_cbs_val - rtc_cbs_val) <= Decimal("0.02") and abs(xml_ibs_val - rtc_ibs_val) <= Decimal("0.02"),
+            "descricao_legislacao": " ".join(motivos),
+        })
+        return cmp_res
     except Exception:
         return None
 

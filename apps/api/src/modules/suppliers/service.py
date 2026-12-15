@@ -11,11 +11,17 @@ class SupplierService:
         self.db = db
 
     def create_supplier(self, tenant_id: str, payload: SupplierCreate) -> Supplier:
+        data = payload.model_dump()
+        raw_json = data.pop("rfb_raw_json", None)
         supplier = Supplier(
             tenant_id=tenant_id,
-            **payload.model_dump()
+            **data
         )
         self.db.add(supplier)
+        self.db.flush()
+        if raw_json:
+            from src.modules.ibscbs.rfb_enrichment_service import apply_receitaws_to_supplier
+            apply_receitaws_to_supplier(self.db, supplier, raw_json, commit=False)
         self.db.commit()
         self.db.refresh(supplier)
         return supplier
@@ -67,8 +73,12 @@ class SupplierService:
             return None
         
         update_data = payload.model_dump(exclude_unset=True)
+        raw_json = update_data.pop("rfb_raw_json", None)
         for field, value in update_data.items():
             setattr(supplier, field, value)
+        if raw_json:
+            from src.modules.ibscbs.rfb_enrichment_service import apply_receitaws_to_supplier
+            apply_receitaws_to_supplier(self.db, supplier, raw_json, commit=False)
             
         self.db.commit()
         self.db.refresh(supplier)

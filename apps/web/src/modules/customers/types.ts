@@ -20,6 +20,19 @@ export interface Customer {
     municipality_id?: string;
     state_id?: string;
     active: boolean;
+    simples_optante?: boolean | null;
+    simples_data_opcao?: string | null;
+    simples_data_exclusao?: string | null;
+    simei_optante?: boolean | null;
+    simei_data_opcao?: string | null;
+    simei_data_exclusao?: string | null;
+    situacao_cadastral?: string | null;
+    data_situacao?: string | null;
+    motivo_situacao?: string | null;
+    situacao_especial?: string | null;
+    data_situacao_especial?: string | null;
+    efr?: string | null;
+    rfb_ultima_atualizacao?: string | null;
     created_at: string;
     updated_at: string;
 }

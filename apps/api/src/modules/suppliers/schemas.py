@@ -1,7 +1,7 @@
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-from typing import Optional, List
+from typing import Optional, List, Any, Dict
 import re
-from datetime import datetime
+from datetime import datetime, date
 from uuid import UUID
 
 _SKIP_UPPER = {'cnpj', 'cep', 'email', 'municipality_id', 'state_id'}
@@ -39,6 +39,7 @@ class SupplierBase(BaseModel):
     semestre_opcao_regular: Optional[str] = None
     fonte_confirmacao_ibscbs: Optional[str] = None
     cnpj_matriz_vinculo: Optional[str] = None
+    rfb_raw_json: Optional[Dict[str, Any]] = None
 
     @model_validator(mode='before')
     @classmethod
@@ -79,6 +80,7 @@ class SupplierUpdate(BaseModel):
     semestre_opcao_regular: Optional[str] = None
     fonte_confirmacao_ibscbs: Optional[str] = None
     cnpj_matriz_vinculo: Optional[str] = None
+    rfb_raw_json: Optional[Dict[str, Any]] = None
     active: Optional[bool] = None
 
     @model_validator(mode='before')
@@ -96,6 +98,19 @@ class SupplierOut(SupplierBase):
     tenant_id: str
     active: bool
     data_consulta_ibscbs: Optional[datetime] = None
+    simples_optante: Optional[bool] = None
+    simples_data_opcao: Optional[date] = None
+    simples_data_exclusao: Optional[date] = None
+    simei_optante: Optional[bool] = None
+    simei_data_opcao: Optional[date] = None
+    simei_data_exclusao: Optional[date] = None
+    situacao_cadastral: Optional[str] = None
+    data_situacao: Optional[date] = None
+    motivo_situacao: Optional[str] = None
+    situacao_especial: Optional[str] = None
+    data_situacao_especial: Optional[date] = None
+    efr: Optional[str] = None
+    rfb_ultima_atualizacao: Optional[datetime] = None
     created_at: datetime
     updated_at: datetime
     

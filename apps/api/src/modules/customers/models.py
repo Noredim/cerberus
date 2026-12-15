@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, Boolean, DateTime, ForeignKey, Text, UniqueConstraint, Integer
+from sqlalchemy import Column, String, Boolean, DateTime, Date, ForeignKey, Text, UniqueConstraint, Integer
 from sqlalchemy.orm import relationship
 from src.core.base import Base
 from datetime import datetime
@@ -52,6 +52,22 @@ class Customer(Base):
     natureza_juridica_codigo = Column(String(20), nullable=True)
     esfera_ente_publico = Column(String(30), nullable=True)  # UNIAO, ESTADO, DF, MUNICIPAL, CONSORCIO_PUBLICO, EMPRESA_PUBLICA_SEM
     elegivel_art_144_ii = Column(Boolean, default=False)
+
+    # Dados ReceitaWS (Simples, SIMEI, Situação, EFR)
+    simples_optante = Column(Boolean, nullable=True)
+    simples_data_opcao = Column(Date, nullable=True)
+    simples_data_exclusao = Column(Date, nullable=True)
+    simei_optante = Column(Boolean, nullable=True)
+    simei_data_opcao = Column(Date, nullable=True)
+    simei_data_exclusao = Column(Date, nullable=True)
+    situacao_cadastral = Column(String(50), nullable=True)
+    data_situacao = Column(Date, nullable=True)
+    motivo_situacao = Column(String(255), nullable=True)
+    situacao_especial = Column(String(150), nullable=True)
+    data_situacao_especial = Column(Date, nullable=True)
+    efr = Column(String(150), nullable=True)
+    rfb_ultima_atualizacao = Column(DateTime(timezone=True), nullable=True)
+    rfb_raw_json = Column(JSONB, nullable=True)
     
     # Dados completos da Ficha Cadastral (PF/PJ, Representantes, Local Monitorado, Contatos de Emergência, Anexos)
     ficha_cadastral_data = Column(JSONB, nullable=True)

@@ -1,8 +1,8 @@
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-from typing import Optional, List
+from typing import Optional, List, Any, Dict
 from uuid import UUID
 import re
-from datetime import datetime
+from datetime import datetime, date
 from enum import Enum
 
 _SKIP_UPPER = {'cnpj', 'cep', 'email', 'municipality_id', 'state_id', 'codigo_cliente_service'}
@@ -81,6 +81,7 @@ class CustomerBase(BaseModel):
     natureza_juridica_codigo: Optional[str] = None
     esfera_ente_publico: Optional[str] = None
     elegivel_art_144_ii: Optional[bool] = False
+    rfb_raw_json: Optional[Dict[str, Any]] = None
 
     @model_validator(mode='before')
     @classmethod
@@ -134,6 +135,7 @@ class CustomerUpdate(BaseModel):
     natureza_juridica_codigo: Optional[str] = None
     esfera_ente_publico: Optional[str] = None
     elegivel_art_144_ii: Optional[bool] = None
+    rfb_raw_json: Optional[Dict[str, Any]] = None
     active: Optional[bool] = None
 
     @model_validator(mode='before')
@@ -195,6 +197,19 @@ class CustomerOut(BaseModel):
     elegivel_art_144_ii: Optional[bool] = False
     
     active: Optional[bool] = True
+    simples_optante: Optional[bool] = None
+    simples_data_opcao: Optional[date] = None
+    simples_data_exclusao: Optional[date] = None
+    simei_optante: Optional[bool] = None
+    simei_data_opcao: Optional[date] = None
+    simei_data_exclusao: Optional[date] = None
+    situacao_cadastral: Optional[str] = None
+    data_situacao: Optional[date] = None
+    motivo_situacao: Optional[str] = None
+    situacao_especial: Optional[str] = None
+    data_situacao_especial: Optional[date] = None
+    efr: Optional[str] = None
+    rfb_ultima_atualizacao: Optional[datetime] = None
     ficha_cadastral_data: Optional[dict] = None
     ficha_cadastral_updated_at: Optional[datetime] = None
     created_at: Optional[datetime] = None

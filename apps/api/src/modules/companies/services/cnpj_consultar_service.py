@@ -86,7 +86,14 @@ def map_receitaws_to_dto(raw: dict) -> dict:
         "atividadesSecundarias": sec_cnaes,
         "qsa": qsa_list,
         "simples": raw.get("simples", {"optante": False}),
-        "simei": raw.get("simei", {"optante": False})
+        "simei": raw.get("simei", {"optante": False}),
+        "dataSituacao": raw.get("data_situacao"),
+        "motivoSituacao": raw.get("motivo_situacao"),
+        "efr": raw.get("efr"),
+        "situacaoEspecial": raw.get("situacao_especial"),
+        "dataSituacaoEspecial": raw.get("data_situacao_especial"),
+        "ultimaAtualizacao": raw.get("ultima_atualizacao"),
+        "rawJson": raw,
     }
 
 class ConsultarEmpresaPorCNPJService:
