@@ -6885,6 +6885,8 @@ export function SalesBudgetForm() {
         isOpen={isPurchaseImportModalOpen}
         onClose={() => setIsPurchaseImportModalOpen(false)}
         supplierId={purchaseSupplierId}
+        salesTeamId={salesTeamId || undefined}
+        salesBudgetId={id || undefined}
         onImportSuccess={(foundItems, notFoundItems) => {
           const safeFoundItems = foundItems || [];
           const safeNotFoundItems = notFoundItems || [];

@@ -88,6 +88,8 @@ async def import_budgets_excel(
     dolar_orcamento: bool = Query(False),
     valor_conversao: Optional[float] = Query(None),
     auto_create_products: bool = Query(False),
+    sales_team_id: Optional[UUID] = Query(None),
+    sales_budget_id: Optional[UUID] = Query(None),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     company_id: Optional[str] = Depends(get_active_company)
@@ -101,7 +103,9 @@ async def import_budgets_excel(
         dolar_orcamento=dolar_orcamento,
         valor_conversao=valor_conversao,
         auto_create_products=auto_create_products,
-        company_id=company_id
+        company_id=company_id,
+        sales_team_id=sales_team_id,
+        sales_budget_id=sales_budget_id,
     )
     from src.modules.ibscbs.rfb_enrichment_service import ensure_supplier_rfb_fresh_by_id
     await ensure_supplier_rfb_fresh_by_id(db, current_user.tenant_id, supplier_id)

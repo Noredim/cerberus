@@ -3,7 +3,7 @@ from sqlalchemy import or_
 from uuid import UUID
 from datetime import datetime
 from copy import deepcopy
-from typing import List, Optional
+from typing import Any, List, Optional
 
 from fastapi import HTTPException
 
@@ -382,28 +382,54 @@ class PurchaseBudgetService:
         }
 
     @staticmethod
-    def _validate_erp_only_products(db: Session, tenant_id: str, company_id: UUID, items: list):
+    def _is_erp_only_restricted(
+        db: Session,
+        company_id: Optional[Any],
+        sales_team_id: Optional[UUID] = None,
+        sales_budget_id: Optional[UUID] = None,
+    ) -> bool:
         """
-        Regra de Negócio (Pilar 2):
-        Quando a empresa utiliza integração ERP ativa (ou equipe com utiliza_apenas_itens_erp),
-        só é permitido lançar Orçamento de Compra a partir dos itens cadastrados no ERP (Stelmat)
-        e importados para dentro do Cerberus.
+        Regra por Equipe de Venda:
+        Somente equipes configuradas com utiliza_apenas_itens_erp=True (ex.: STELSEG)
+        restringem o cadastro de novos itens. Equipes sem essa flag (ex.: STELMAT)
+        e orçamentos avulsos podem cadastrar novos itens normalmente.
         """
-        from src.modules.companies.models import CompanyInsideConfig, SalesTeam
+        from src.modules.companies.models import SalesTeam
+        from src.modules.sales_budgets.models import SalesBudget
+
+        resolved_team_id = sales_team_id
+        if not resolved_team_id and sales_budget_id:
+            sb = db.query(SalesBudget.sales_team_id).filter(SalesBudget.id == sales_budget_id).first()
+            if sb:
+                resolved_team_id = sb[0]
+
+        if not resolved_team_id:
+            return False
+
+        team = db.query(SalesTeam).filter(
+            SalesTeam.id == resolved_team_id,
+            SalesTeam.ativo == True,
+        ).first()
+        return bool(team and team.utiliza_apenas_itens_erp)
+
+    @staticmethod
+    def _validate_erp_only_products(
+        db: Session,
+        tenant_id: str,
+        company_id: UUID,
+        items: list,
+        sales_budget_id: Optional[UUID] = None,
+        sales_team_id: Optional[UUID] = None,
+    ):
+        """
+        Quando a equipe de venda vinculada utiliza apenas itens do ERP (utiliza_apenas_itens_erp=True),
+        só é permitido lançar Orçamento de Compra a partir dos itens cadastrados no ERP e importados para o Cerberus.
+        """
         from src.modules.products.models import ProductInsideStock
 
-        has_erp_config = db.query(CompanyInsideConfig).filter(
-            CompanyInsideConfig.company_id == company_id,
-            CompanyInsideConfig.estoque_is_active == True
-        ).first() is not None
-
-        has_erp_team = db.query(SalesTeam).filter(
-            SalesTeam.company_id == company_id,
-            SalesTeam.ativo == True,
-            SalesTeam.utiliza_apenas_itens_erp == True
-        ).first() is not None
-
-        if not (has_erp_config or has_erp_team):
+        if not PurchaseBudgetService._is_erp_only_restricted(
+            db, company_id, sales_team_id=sales_team_id, sales_budget_id=sales_budget_id
+        ):
             return
 
         for item_data in items:
@@ -437,7 +463,9 @@ class PurchaseBudgetService:
     @staticmethod
     def create_budget(db: Session, tenant_id: str, company_id: UUID, data: PurchaseBudgetCreate) -> PurchaseBudget:
         from datetime import timedelta
-        PurchaseBudgetService._validate_erp_only_products(db, tenant_id, company_id, data.items)
+        PurchaseBudgetService._validate_erp_only_products(
+            db, tenant_id, company_id, data.items, sales_budget_id=getattr(data, "sales_budget_id", None)
+        )
         resolved_validade = data.validade
         if resolved_validade is None:
             if data.data_vencimento_inicial and (not data.data_orcamento or data.data_vencimento_inicial >= data.data_orcamento):
@@ -514,7 +542,10 @@ class PurchaseBudgetService:
         if not db_budget:
             raise HTTPException(status_code=404, detail="Budget not found")
 
-        PurchaseBudgetService._validate_erp_only_products(db, tenant_id, db_budget.company_id, data.items)
+        PurchaseBudgetService._validate_erp_only_products(
+            db, tenant_id, db_budget.company_id, data.items,
+            sales_budget_id=getattr(data, "sales_budget_id", None) or db_budget.sales_budget_id
+        )
         
         old_product_ids = {item.product_id for item in db_budget.items}
         
@@ -652,7 +683,7 @@ class PurchaseBudgetService:
         return negotiation
 
     @staticmethod
-    def parse_excel_items(db: Session, tenant_id: str, supplier_id: str, file_bytes: bytes, dolar_orcamento: bool = False, valor_conversao: Optional[float] = None, auto_create_products: bool = False, company_id: Optional[str] = None):
+    def parse_excel_items(db: Session, tenant_id: str, supplier_id: str, file_bytes: bytes, dolar_orcamento: bool = False, valor_conversao: Optional[float] = None, auto_create_products: bool = False, company_id: Optional[str] = None, sales_team_id: Optional[UUID] = None, sales_budget_id: Optional[UUID] = None):
         workbook = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True)
         sheet = workbook.active
         
@@ -892,22 +923,12 @@ class PurchaseBudgetService:
                 nao_encontrados.append(item_data)
                 
         if auto_create_products and nao_encontrados and company_id:
-            from src.modules.companies.models import CompanyInsideConfig, SalesTeam
-            has_erp_restriction = (
-                db.query(CompanyInsideConfig).filter(
-                    CompanyInsideConfig.company_id == company_id,
-                    CompanyInsideConfig.estoque_is_active == True
-                ).first() is not None
-                or db.query(SalesTeam).filter(
-                    SalesTeam.company_id == company_id,
-                    SalesTeam.ativo == True,
-                    SalesTeam.utiliza_apenas_itens_erp == True
-                ).first() is not None
-            )
-            if has_erp_restriction:
+            if PurchaseBudgetService._is_erp_only_restricted(
+                db, company_id, sales_team_id=sales_team_id, sales_budget_id=sales_budget_id
+            ):
                 raise HTTPException(
                     status_code=400,
-                    detail="A criação automática de novos produtos via planilha está bloqueada porque a empresa utiliza apenas itens sincronizados do Inside ERP (Stelmat). Vincule os itens da planilha aos produtos já importados do ERP."
+                    detail="A criação automática de novos produtos via planilha está bloqueada porque a equipe de venda selecionada utiliza apenas itens sincronizados do Inside ERP. Vincule os itens da planilha aos produtos já importados do ERP."
                 )
             created_and_linked = PurchaseBudgetService.batch_create_and_link_products(
                 db=db,

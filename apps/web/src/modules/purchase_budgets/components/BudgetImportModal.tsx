@@ -10,9 +10,11 @@ interface BudgetImportModalProps {
   onImportSuccess: (foundItems: any[], notFoundItems: any[]) => void;
   dolarOrcamento: boolean;
   valorConversao: number | '';
+  salesTeamId?: string;
+  salesBudgetId?: string;
 }
 
-export function BudgetImportModal({ isOpen, onClose, supplierId, onImportSuccess, dolarOrcamento, valorConversao }: BudgetImportModalProps) {
+export function BudgetImportModal({ isOpen, onClose, supplierId, onImportSuccess, dolarOrcamento, valorConversao, salesTeamId, salesBudgetId }: BudgetImportModalProps) {
   const [file, setFile] = useState<File | null>(null);
   const [loading, setLoading] = useState(false);
   const [autoCreateProducts, setAutoCreateProducts] = useState(true);
@@ -62,7 +64,9 @@ export function BudgetImportModal({ isOpen, onClose, supplierId, onImportSuccess
         params: {
           dolar_orcamento: dolarOrcamento,
           valor_conversao: dolarOrcamento && valorConversao !== '' ? valorConversao : undefined,
-          auto_create_products: autoCreateProducts
+          auto_create_products: autoCreateProducts,
+          sales_team_id: salesTeamId || undefined,
+          sales_budget_id: salesBudgetId || undefined,
         },
         headers: {
           'Content-Type': 'multipart/form-data',
