@@ -112,6 +112,7 @@ class SupplierOut(SupplierBase):
     efr: Optional[str] = None
     rfb_ultima_atualizacao: Optional[datetime] = None
     ultima_atualizacao: Optional[datetime] = None
+    uf: Optional[str] = None
     created_at: datetime
     updated_at: datetime
     

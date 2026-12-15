@@ -102,6 +102,21 @@ const SupplierList: React.FC = () => {
         }
     };
 
+    const handleSyncXmls = async () => {
+        try {
+            setEnriching(true);
+            setEnrichMsg(null);
+            const res = await api.post('/cadastro/fornecedores/sincronizar-xml');
+            const { processed_cnpjs, created, updated } = res.data;
+            setEnrichMsg(`Sincronização via XMLs: ${processed_cnpjs} CNPJs processados (${created} criados, ${updated} atualizados).`);
+            await fetchSuppliers();
+        } catch (err: any) {
+            setEnrichMsg(err?.response?.data?.detail || 'Erro ao sincronizar fornecedores via XMLs.');
+        } finally {
+            setEnriching(false);
+        }
+    };
+
     const handleDelete = async (id: string) => {
         if (!window.confirm('Tem certeza que deseja excluir este fornecedor?')) return;
         try {
@@ -125,6 +140,16 @@ const SupplierList: React.FC = () => {
                     </p>
                 </div>
                 <div className="flex items-center gap-2">
+                    <Button
+                        variant="outline"
+                        onClick={handleSyncXmls}
+                        disabled={enriching}
+                        className="flex items-center gap-2"
+                        title="Atualiza e cadastra fornecedores a partir dos XMLs já lançados na Análise de NF-e"
+                    >
+                        <RefreshCw className={`w-4 h-4 ${enriching ? 'animate-spin' : ''}`} />
+                        Sincronizar via XMLs
+                    </Button>
                     <Button
                         variant="outline"
                         onClick={handleEnrichRfb}
@@ -243,7 +268,7 @@ const SupplierList: React.FC = () => {
                                         )}
                                     </td>
                                     <td className="px-6 py-4 text-sm text-text-muted">
-                                        {s.bairro ? `${s.bairro}, ` : ''}{s.state_id || ''}
+                                        {s.bairro ? `${s.bairro}${s.uf ? ', ' : ''}` : ''}{s.uf || ''}
                                     </td>
                                     <td className="px-6 py-4">
                                         <div className="flex flex-wrap items-center gap-1.5">

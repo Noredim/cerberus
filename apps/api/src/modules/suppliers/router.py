@@ -94,6 +94,19 @@ def update_supplier(
         raise HTTPException(status_code=404, detail="Fornecedor não encontrado.")
     return supplier
 
+@router.post("/sincronizar-xml")
+def sync_suppliers_from_xml_endpoint(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    active_company_id: str = Depends(get_active_company)
+):
+    from src.modules.ibscbs.rfb_enrichment_service import sync_suppliers_from_nfe_xmls
+    return sync_suppliers_from_nfe_xmls(
+        db=db,
+        tenant_id=current_user.tenant_id,
+        company_id=active_company_id,
+    )
+
 @router.post("/enriquecer-rfb")
 async def enrich_suppliers_rfb(
     limit: int = Query(3, ge=1, le=20),

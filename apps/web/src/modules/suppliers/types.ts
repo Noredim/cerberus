@@ -12,6 +12,7 @@ export interface Supplier {
     bairro?: string;
     municipality_id?: string;
     state_id?: string;
+    uf?: string | null;
     active: boolean;
     crt?: string | null;
     forma_apuracao_ibscbs?: string | null;
