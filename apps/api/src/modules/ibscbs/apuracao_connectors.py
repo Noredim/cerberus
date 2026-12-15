@@ -46,10 +46,13 @@ def _xor_unmask(masked: Optional[str], secret: str) -> Optional[str]:
         return None
     if not masked.startswith("enc:"):
         return masked
-    key = hashlib.sha256(secret.encode("utf-8")).digest()
-    raw_bytes = base64.urlsafe_b64decode(masked[4:].encode("ascii"))
-    plain = bytes(b ^ key[i % len(key)] for i, b in enumerate(raw_bytes))
-    return plain.decode("utf-8")
+    try:
+        key = hashlib.sha256(secret.encode("utf-8")).digest()
+        raw_bytes = base64.urlsafe_b64decode(masked[4:].encode("ascii"))
+        plain = bytes(b ^ key[i % len(key)] for i, b in enumerate(raw_bytes))
+        return plain.decode("utf-8")
+    except (UnicodeDecodeError, ValueError):
+        return None
 
 
 def _app_secret() -> str:
@@ -431,9 +434,9 @@ def trigger_rfb_sync(
         .first()
     )
 
-    if in_flight and not in_flight.ticket_rfb:
+    if in_flight and (not in_flight.ticket_rfb or (in_flight.expira_em and in_flight.expira_em < datetime.now(timezone.utc))):
         in_flight.status = "FALHA"
-        in_flight.mensagem_erro = "Solicitação anterior sem tíquete encerrada."
+        in_flight.mensagem_erro = "Solicitação anterior sem tíquete ou expirada (>48h) encerrada."
         db.flush()
         in_flight = None
 
@@ -444,6 +447,13 @@ def trigger_rfb_sync(
         sit_url = f"{base_url}/{op_path}/situacao/{in_flight.ticket_rfb}"
         try:
             sr = httpx.get(sit_url, headers=headers, timeout=15.0)
+            if sr.status_code >= 400:
+                err_txt = f"RFB situacao HTTP {sr.status_code}: {sr.text[:200]}"
+                in_flight.status = "FALHA"
+                in_flight.mensagem_erro = err_txt
+                cfg.ultimo_erro = err_txt
+                db.commit()
+                return {"job_id": str(in_flight.id), "status": "FALHA", "mensagem": err_txt}
             if sr.status_code == 200:
                 sdata = sr.json() if sr.text else {}
                 dl_url = sdata.get("urlDownload") or sdata.get("url") or sdata.get("urlArquivo")
