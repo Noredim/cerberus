@@ -1964,16 +1964,17 @@ def render_template(db: Session, tenant_id: str, company_id: str, template_id: s
             SalesBudget.company_id == company_id
         ).first()
         if budget:
-            from src.modules.sales_budgets.service import validate_opportunity_stock_and_quotes
-            stock_val = validate_opportunity_stock_and_quotes(db, budget)
-            if not stock_val["is_valid"]:
-                raise ValueError(stock_val["blocking_message"])
-
-            # Se for Venda Express em lançamento ou aprovada internamente, ao emitir a proposta avança para EM_APROVACAO_CLIENTE
+            # Se for Venda Express em lançamento ou aprovada internamente, valida estoque e avança para EM_APROVACAO_CLIENTE
             is_express_budget = any(
                 isinstance(g, dict) and (g.get("is_express") or g.get("tipo") == "EXPRESS_SALE")
                 for g in (budget.proposal_custom_groupings or [])
             )
+            if is_express_budget:
+                from src.modules.sales_budgets.service import validate_opportunity_stock_and_quotes
+                stock_val = validate_opportunity_stock_and_quotes(db, budget)
+                if not stock_val["is_valid"]:
+                    raise ValueError(stock_val["blocking_message"])
+
             if is_express_budget and template.tipo_documento == "PROPOSTA_COMERCIAL" and budget.status in ("EM_LANCAMENTO", "APROVADO"):
                 budget.status = "EM_APROVACAO_CLIENTE"
                 db.add(budget)
