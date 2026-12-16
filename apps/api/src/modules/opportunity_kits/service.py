@@ -1471,7 +1471,7 @@ class OpportunityKitService:
             "cost_summaries": cost_summaries
         }
 
-    def list_kits(self, tenant_id: str, company_id: Any, sales_budget_id: Optional[str] = None, tipo_contrato: Optional[str] = None, current_user: Optional[any] = None, sales_team_id: Optional[Any] = None):
+    def list_kits(self, tenant_id: str, company_id: Any, sales_budget_id: Optional[str] = None, tipo_contrato: Optional[str] = None, current_user: Optional[any] = None, sales_team_id: Optional[Any] = None, ignore_erp_filter: bool = False):
         from sqlalchemy.orm import joinedload
         from src.modules.opportunity_kits.models import OpportunityKitSalesTeam
         from uuid import UUID
@@ -1516,26 +1516,27 @@ class OpportunityKitService:
                 )
                 query = query.filter(public_cond | match_team_cond)
 
-                # Regra: Se a equipe utiliza apenas itens ERP, o kit não pode conter itens sem correlação ERP
-                from src.modules.companies.models import SalesTeam
-                team = self.db.query(SalesTeam).filter(SalesTeam.id == st_uuid).first()
-                if team and getattr(team, "utiliza_apenas_itens_erp", False):
-                    from src.modules.opportunity_kits.models import OpportunityKitItem
-                    from src.modules.products.models import ProductInsideStock, Product
-                    unlinked_item_exists = exists().where(
-                        and_(
-                            OpportunityKitItem.kit_id == OpportunityKit.id,
-                            OpportunityKitItem.product_id != None,
-                            ~exists().where(ProductInsideStock.product_id == OpportunityKitItem.product_id),
-                            ~exists().where(
-                                and_(
-                                    Product.id == OpportunityKitItem.product_id,
-                                    Product.codigo_service != None
+                # Regra: Se a equipe utiliza apenas itens ERP, o kit não pode conter itens sem correlação ERP (exceto na tela de Oportunidades quando ignore_erp_filter=True)
+                if not ignore_erp_filter:
+                    from src.modules.companies.models import SalesTeam
+                    team = self.db.query(SalesTeam).filter(SalesTeam.id == st_uuid).first()
+                    if team and getattr(team, "utiliza_apenas_itens_erp", False):
+                        from src.modules.opportunity_kits.models import OpportunityKitItem
+                        from src.modules.products.models import ProductInsideStock, Product
+                        unlinked_item_exists = exists().where(
+                            and_(
+                                OpportunityKitItem.kit_id == OpportunityKit.id,
+                                OpportunityKitItem.product_id != None,
+                                ~exists().where(ProductInsideStock.product_id == OpportunityKitItem.product_id),
+                                ~exists().where(
+                                    and_(
+                                        Product.id == OpportunityKitItem.product_id,
+                                        Product.codigo_service != None
+                                    )
                                 )
                             )
                         )
-                    )
-                    query = query.filter(~unlinked_item_exists)
+                        query = query.filter(~unlinked_item_exists)
 
         if current_user:
             from src.modules.users.models import UserRoleEnum

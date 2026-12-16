@@ -21,6 +21,7 @@ def list_kits_by_company(
     sales_budget_id: Optional[UUID] = None,
     sales_team_id: Optional[UUID] = None,
     tipo_contrato: Optional[str] = None,
+    ignore_erp_filter: bool = False,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     active_company_id: str = Depends(get_active_company)
@@ -34,7 +35,8 @@ def list_kits_by_company(
         str(sales_budget_id) if sales_budget_id else None,
         tipo_contrato,
         current_user=current_user,
-        sales_team_id=str(sales_team_id) if sales_team_id else None
+        sales_team_id=str(sales_team_id) if sales_team_id else None,
+        ignore_erp_filter=ignore_erp_filter,
     )
 
 @router.get("/company/{company_id}/erp-audit", response_model=KitErpAuditSummaryOut)

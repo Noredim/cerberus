@@ -8047,6 +8047,7 @@ export function SalesBudgetForm() {
           onSelect={handleAddKit}
           title="Buscar Kit para Comodato / Locação"
           allowedTypes={['LOCACAO', 'COMODATO', 'LOCACAO_PURA', 'INSTALACAO', 'SERVICO_INSTALACAO']}
+          ignoreErpStockFilter={true}
         />
       )}
 
@@ -8060,6 +8061,7 @@ export function SalesBudgetForm() {
           onSelect={handleAddKitVenda}
           title="Buscar Kit para Venda"
           allowedTypes={['VENDA', 'VENDA_EQUIPAMENTOS', 'INSTALACAO', 'SERVICO_INSTALACAO']}
+          ignoreErpStockFilter={true}
         />
       )}
 

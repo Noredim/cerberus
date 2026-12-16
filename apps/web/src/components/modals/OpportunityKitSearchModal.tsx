@@ -14,6 +14,7 @@ interface OpportunityKitSearchModalProps {
   salesTeamId?: string | null;
   tipoContrato?: string;
   allowedTypes?: string[];
+  ignoreErpStockFilter?: boolean;
 }
 
 export function OpportunityKitSearchModal({ 
@@ -25,7 +26,8 @@ export function OpportunityKitSearchModal({
   salesBudgetId, 
   salesTeamId,
   tipoContrato, 
-  allowedTypes 
+  allowedTypes,
+  ignoreErpStockFilter = false,
 }: OpportunityKitSearchModalProps) {
   const [searchTerm, setSearchTerm] = useState('');
   const [results, setResults] = useState<any[]>([]);
@@ -49,7 +51,8 @@ export function OpportunityKitSearchModal({
       const res = await api.get(`/opportunity-kits/company/${activeCompanyId}`, {
         params: { 
           sales_budget_id: salesBudgetId || undefined,
-          sales_team_id: salesTeamId || undefined
+          sales_team_id: salesTeamId || undefined,
+          ignore_erp_filter: ignoreErpStockFilter ? true : undefined,
         }
       });
       let kits = res.data || [];
