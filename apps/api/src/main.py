@@ -11,6 +11,7 @@ from src.modules.auth.router import router as auth_router
 from src.modules.tenants.router import router as tenants_router
 from src.modules.fiscal.router import router as fiscal_router
 from src.modules.ibscbs.apuracao_router import router as apuracao_assistida_router
+from src.modules.ibscbs.homologation_router import router as homologacao_router
 from src.modules.ibscbs.router import router as ibscbs_router
 from src.modules.dashboards.router import router as dashboards_router
 from src.modules.catalog.router import router as catalog_router
@@ -228,6 +229,7 @@ app.include_router(auth_router)
 app.include_router(tenants_router)
 app.include_router(fiscal_router)
 app.include_router(apuracao_assistida_router)
+app.include_router(homologacao_router)
 app.include_router(ibscbs_router)
 app.include_router(dashboards_router)
 app.include_router(catalog_router)

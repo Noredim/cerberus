@@ -334,6 +334,28 @@ class IbsCbsAssistedAssessment(Base):
     created_at = Column(DateTime(timezone=True), default=func.now())
 
 
+class IbsCbsHomologationScenario(Base):
+    """Ensaios salvos por usuário no Ambiente de Homologação Fiscal & Contábil 2027+."""
+    __tablename__ = "ibscbs_homologation_scenarios"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id = Column(String, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)
+    company_id = Column(UUID(as_uuid=True), nullable=True, index=True)
+    user_id = Column(String, nullable=False, index=True)
+    user_name = Column(String(150), nullable=True)
+
+    titulo = Column(String(255), nullable=False)
+    observacoes = Column(Text, nullable=True)
+    ano_cenario = Column(Integer, nullable=False, default=2027)
+    oportunidade_ref = Column(String(120), nullable=True)
+
+    payload_json = Column(JSONB, nullable=False)
+    resultado_json = Column(JSONB, nullable=False)
+
+    created_at = Column(DateTime(timezone=True), default=func.now())
+    updated_at = Column(DateTime(timezone=True), default=func.now(), onupdate=func.now())
+
+
 from src.modules.ibscbs.apuracao_models import (  # noqa: E402, F401
     IbsCbsAssistedDocument,
     IbsCbsOfficialFile,

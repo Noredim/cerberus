@@ -117,6 +117,7 @@ const Sidebar: React.FC<SidebarProps> = ({ isOpen, toggle }) => {
             subItems: [
                 { label: 'Análise de NF-e', path: '/fiscal/analise-nfe' },
                 { label: 'Apuração Assistida', path: '/fiscal/apuracao-assistida' },
+                { label: 'Homologação 2027', path: '/fiscal/homologacao' },
                 { label: 'Acompanhamento Mensal', path: '/fiscal/acompanhamento-nfe' },
                 { label: 'Recuperação de Impostos', path: '/fiscal/recuperacao-impostos' },
             ]
@@ -195,7 +196,7 @@ const Sidebar: React.FC<SidebarProps> = ({ isOpen, toggle }) => {
                         return {
                             ...item,
                             subItems: item.subItems?.filter(sub => 
-                                ['Análise de NF-e', 'Apuração Assistida', 'Acompanhamento Mensal', 'Recuperação de Impostos'].includes(sub.label)
+                                ['Análise de NF-e', 'Apuração Assistida', 'Homologação 2027', 'Acompanhamento Mensal', 'Recuperação de Impostos'].includes(sub.label)
                             )
                         };
                     }

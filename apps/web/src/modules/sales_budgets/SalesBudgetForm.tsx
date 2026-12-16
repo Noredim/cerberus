@@ -3240,13 +3240,6 @@ export function SalesBudgetForm() {
 
   const handleGenerateCommercialProposal = async () => {
     if (!id || !activeCompanyId) return;
-    if (stockValidation && !stockValidation.is_valid) {
-      alert(
-        stockValidation.blocking_message ||
-        'Existem produtos com pendência de saldo no ERP Stelmat e sem Orçamento de Compra com validade vigente. Resolva as pendências antes de emitir a proposta.'
-      );
-      return;
-    }
     setGeneratingProposal(true);
     try {
       const resolveRes = await api.get(`/companies/${activeCompanyId}/document-rules/resolve`, {
@@ -3599,13 +3592,6 @@ export function SalesBudgetForm() {
           {isEditing && (status === 'EM_LANCAMENTO' || status === 'RETORNADO_VENDEDOR') && (
             <Button
               onClick={() => {
-                if (stockValidation && !stockValidation.is_valid) {
-                  alert(
-                    stockValidation.blocking_message ||
-                    'Existem produtos com pendência de saldo no ERP Stelmat e sem Orçamento de Compra com validade vigente.'
-                  );
-                  return;
-                }
                 setWorkflowModal({
                   isOpen: true,
                   action: 'enviar-aprovacao',

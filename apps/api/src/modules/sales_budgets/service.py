@@ -2738,10 +2738,6 @@ def enviar_para_aprovacao(db: Session, tenant_id: str, budget_id: str, user_id: 
         
     if len(budget.items) == 0 and len(budget.rental_items) == 0:
         raise ValueError("Oportunidade deve conter pelo menos um item/kit para ser enviada para aprovação.")
-
-    stock_val = validate_opportunity_stock_and_quotes(db, budget)
-    if not stock_val["is_valid"]:
-        raise ValueError(stock_val["blocking_message"])
         
     old_status = budget.status
     budget.status = "ENVIADO_APROVACAO"
@@ -2829,10 +2825,6 @@ def aprovar_oportunidade(db: Session, tenant_id: str, budget_id: str, user_id: s
     is_approver, cargo_aprovador = check_is_approver(db, user_id, tenant_id, budget.company_id)
     if not is_approver:
         raise PermissionError("Usuário não possui cargo de aprovação (Gerente ou Diretor).")
-
-    stock_val = validate_opportunity_stock_and_quotes(db, budget)
-    if not stock_val["is_valid"]:
-        raise ValueError(stock_val["blocking_message"])
         
     old_status = budget.status
     budget.status = "APROVADO"
@@ -2983,10 +2975,6 @@ def ganhar_oportunidade(db: Session, tenant_id: str, budget_id: str, user_id: st
     check_budget_locked(budget)
     if budget.status != "APROVADO":
         raise ValueError("Apenas oportunidades com status APROVADO podem ser ganhas.")
-
-    stock_val = validate_opportunity_stock_and_quotes(db, budget)
-    if not stock_val["is_valid"]:
-        raise ValueError(stock_val["blocking_message"])
         
     old_status = budget.status
     budget.status = "GANHO"

@@ -80,6 +80,7 @@ const KitAnalyticReport = lazy(() => import('./modules/reports/KitAnalyticReport
 const NfeAnalysisList = lazy(() => import('./modules/fiscal/analise-nfe/NfeAnalysisList'));
 const NfeAnalysisDetail = lazy(() => import('./modules/fiscal/analise-nfe/NfeAnalysisDetail'));
 const ApuracaoAssistidaPage = lazy(() => import('./modules/fiscal/apuracao-assistida/ApuracaoAssistidaPage'));
+const HomologationLabPage = lazy(() => import('./modules/fiscal/homologacao/HomologationLabPage'));
 const NfeMonthlyTrackerList = lazy(() => import('./modules/fiscal/acompanhamento-nfe/NfeMonthlyTrackerList').then(m => ({ default: m.NfeMonthlyTrackerList })));
 const NfeMonthlyDetailView = lazy(() => import('./modules/fiscal/acompanhamento-nfe/NfeMonthlyDetailView').then(m => ({ default: m.NfeMonthlyDetailView })));
 const TaxRecoveryList = lazy(() => import('./modules/fiscal/recuperacao-impostos/TaxRecoveryList').then(m => ({ default: m.TaxRecoveryList })));
@@ -218,6 +219,7 @@ const ProtectedRoute = () => {
           '/cadastro/produtos',    // Produtos
           '/fiscal/analise-nfe',   // Análise de NF-e
           '/fiscal/apuracao-assistida', // Apuração Assistida CBS/IBS
+          '/fiscal/homologacao',        // Homologação Fiscal & Contábil 2027+
           '/fiscal/acompanhamento-nfe', // Acompanhamento Mensal de NF-e
           '/fiscal',               // Fiscal
           '/integrations/google/callback', // Callback OAuth Google
@@ -416,6 +418,7 @@ function App() {
               <Route path="/fiscal/analise-nfe" element={<NfeAnalysisList />} />
               <Route path="/fiscal/analise-nfe/:id" element={<NfeAnalysisDetail />} />
               <Route path="/fiscal/apuracao-assistida" element={<ApuracaoAssistidaPage />} />
+              <Route path="/fiscal/homologacao" element={<HomologationLabPage />} />
               <Route path="/fiscal/acompanhamento-nfe" element={<NfeMonthlyTrackerList />} />
               <Route path="/fiscal/acompanhamento-nfe/:id" element={<NfeMonthlyDetailView />} />
               <Route path="/fiscal/recuperacao-impostos" element={<TaxRecoveryList />} />
