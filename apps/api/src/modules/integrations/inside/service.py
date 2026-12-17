@@ -1455,7 +1455,8 @@ class InsideIntegrationService:
             # 1) Coletar todo o catálogo ativo da Empresa 01 (codUnidade == 2606) na API :9394
             catalog_by_code: Dict[int, Dict[str, Any]] = {}
             if catalogo_client:
-                target_unidade = int(catalogo_client.cod_unidade) if catalogo_client.cod_unidade else 2606
+                raw_unit = int(catalogo_client.cod_unidade) if getattr(catalogo_client, "cod_unidade", None) else 2606
+                target_unidade = 2606 if raw_unit in (0, 1) else raw_unit
                 page_num = 1
                 max_pages = 50
                 while page_num <= max_pages:
