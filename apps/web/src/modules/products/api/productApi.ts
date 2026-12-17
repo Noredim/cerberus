@@ -2,15 +2,18 @@ import { api } from '../../../services/api';
 import type { Product, ProductCreate, ProductUpdate, MvaLookupResult } from '../types';
 
 export const productApi = {
-    list: async (params?: {
-        q?: string;
-        tipo?: string;
-        skip?: number;
-        limit?: number;
-        only_erp_correlated?: boolean;
-        empresa_erp?: string;
-    }) => {
-        const response = await api.get<Product[]>('/cadastro/produtos', { params });
+    list: async (
+        params?: {
+            q?: string;
+            tipo?: string;
+            skip?: number;
+            limit?: number;
+            only_erp_correlated?: boolean;
+            empresa_erp?: string;
+        },
+        options?: { signal?: AbortSignal }
+    ) => {
+        const response = await api.get<Product[]>('/cadastro/produtos', { params, signal: options?.signal });
         return response.data;
     },
 

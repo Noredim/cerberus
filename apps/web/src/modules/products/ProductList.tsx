@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import {
     Package,
     Search,
@@ -12,12 +12,16 @@ import {
     Trash2,
     Activity,
     ArrowRight,
+    ArrowUpDown,
+    ArrowUp,
+    ArrowDown,
     Key,
     ChevronLeft,
     ChevronRight,
     Boxes,
     RefreshCw,
-    Clock
+    Clock,
+    X
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useNavigate } from 'react-router-dom';
@@ -33,6 +37,38 @@ const formatCurrency = (value: number | undefined | null) => {
     return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(value);
 };
 
+type SortField = 'nome' | 'codigo' | 'cod_erp' | 'saldo' | 'custo' | 'vlr_revenda' | 'vlr_uso' | 'ncm' | 'status';
+
+function HighlightText({ text, query }: { text: string; query: string }) {
+    const clean = query.trim();
+    if (!clean || !text) return <>{text}</>;
+    const tokens = Array.from(
+        new Set(
+            clean
+                .split(/[\s,;]+/)
+                .map((t) => t.replace(/^#/, '').trim())
+                .filter((t) => t.length >= 2)
+        )
+    );
+    if (tokens.length === 0) return <>{text}</>;
+    const escaped = tokens.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    const regex = new RegExp(`(${escaped.join('|')})`, 'gi');
+    const parts = text.split(regex);
+    return (
+        <>
+            {parts.map((part, i) =>
+                tokens.some((t) => part.toLowerCase() === t.toLowerCase()) ? (
+                    <mark key={i} className="bg-amber-200/70 dark:bg-amber-500/30 text-inherit rounded px-0.5 font-bold">
+                        {part}
+                    </mark>
+                ) : (
+                    <span key={i}>{part}</span>
+                )
+            )}
+        </>
+    );
+}
+
 const ProductList: React.FC = () => {
     const navigate = useNavigate();
     const { user, activeCompanyId } = useAuth();
@@ -43,6 +79,9 @@ const ProductList: React.FC = () => {
     const [search, setSearch] = useState('');
     const [typeFilter, setTypeFilter] = useState<string>('');
     const [originFilter, setOriginFilter] = useState<'ALL' | 'ERP_ONLY' | 'MANUAL_ONLY'>('ERP_ONLY');
+    const [sortField, setSortField] = useState<SortField | null>(null);
+    const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+    const fetchAbortRef = useRef<AbortController | null>(null);
     const [openDropdown, setOpenDropdown] = useState<string | null>(null);
     const [showCorrelationModal, setShowCorrelationModal] = useState(false);
     const [syncingErp, setSyncingErp] = useState(false);
@@ -119,22 +158,107 @@ const ProductList: React.FC = () => {
     // Refs para sincronizar scroll horizontal se necessário, ou usar max-height
 
     const fetchProducts = useCallback(async () => {
+        if (fetchAbortRef.current) {
+            fetchAbortRef.current.abort();
+        }
+        const controller = new AbortController();
+        fetchAbortRef.current = controller;
+
         setLoading(true);
         try {
-            const data = await productApi.list({
-                q: search,
-                tipo: typeFilter || undefined,
-                only_erp_correlated: originFilter === 'ERP_ONLY' ? true : originFilter === 'MANUAL_ONLY' ? false : undefined,
-                limit: 5000,
-            });
+            const data = await productApi.list(
+                {
+                    q: search.trim() || undefined,
+                    tipo: typeFilter || undefined,
+                    only_erp_correlated: originFilter === 'ERP_ONLY' ? true : originFilter === 'MANUAL_ONLY' ? false : undefined,
+                    limit: 5000,
+                },
+                { signal: controller.signal }
+            );
             setProducts(data);
-        } catch (error) {
+        } catch (error: any) {
+            if (error?.name === 'CanceledError' || error?.code === 'ERR_CANCELED') return;
             console.error('Error fetching products:', error);
             setProducts([]);
         } finally {
-            setLoading(false);
+            if (!controller.signal.aborted) {
+                setLoading(false);
+            }
         }
     }, [search, typeFilter, originFilter]);
+
+    const handleSort = (field: SortField) => {
+        setCurrentPage(1);
+        if (sortField === field) {
+            if (sortDir === 'asc') {
+                setSortDir('desc');
+            } else {
+                setSortField(null);
+                setSortDir('asc');
+            }
+        } else {
+            setSortField(field);
+            setSortDir('asc');
+        }
+    };
+
+    const sortedProducts = useMemo(() => {
+        if (!sortField) return products;
+        const copy = [...products];
+        const mult = sortDir === 'asc' ? 1 : -1;
+        const getErpCode = (p: Product) => {
+            const st1 = p.inside_stocks?.find(s => String(s.empresa_erp) === '1');
+            const raw = p.codigo_service ?? st1?.cod_produto_erp ?? '';
+            return String(raw);
+        };
+        const getSaldo = (p: Product) => {
+            const st1 = p.inside_stocks?.find(s => String(s.empresa_erp) === '1');
+            return st1 ? Number(st1.saldo || 0) : Number(p.inside_cached_saldo || 0);
+        };
+        const getCusto = (p: Product) => {
+            const st1 = p.inside_stocks?.find(s => String(s.empresa_erp) === '1');
+            return Number(st1?.custo || p.inside_cached_custo || p.ultimo_preco_compra || 0);
+        };
+
+        copy.sort((a, b) => {
+            switch (sortField) {
+                case 'nome':
+                    return mult * String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR', { sensitivity: 'base' });
+                case 'codigo':
+                    return mult * String(a.codigo || '').localeCompare(String(b.codigo || ''), 'pt-BR', { numeric: true, sensitivity: 'base' });
+                case 'cod_erp': {
+                    const ea = getErpCode(a);
+                    const eb = getErpCode(b);
+                    if (!ea && !eb) return 0;
+                    if (!ea) return 1;
+                    if (!eb) return -1;
+                    return mult * ea.localeCompare(eb, 'pt-BR', { numeric: true, sensitivity: 'base' });
+                }
+                case 'saldo':
+                    return mult * (getSaldo(a) - getSaldo(b));
+                case 'custo':
+                    return mult * (getCusto(a) - getCusto(b));
+                case 'vlr_revenda':
+                    return mult * (Number(a.vlr_referencia_revenda || 0) - Number(b.vlr_referencia_revenda || 0));
+                case 'vlr_uso':
+                    return mult * (Number(a.vlr_referencia_uso_consumo || 0) - Number(b.vlr_referencia_uso_consumo || 0));
+                case 'ncm':
+                    return mult * String(a.ncm_codigo || '').localeCompare(String(b.ncm_codigo || ''), 'pt-BR', { numeric: true });
+                case 'status':
+                    return mult * (Number(Boolean(a.ativo)) - Number(Boolean(b.ativo)));
+                default:
+                    return 0;
+            }
+        });
+        return copy;
+    }, [products, sortField, sortDir]);
+
+    const renderSortIcon = (field: SortField) => {
+        if (sortField !== field) return <ArrowUpDown className="w-3.5 h-3.5 opacity-40 group-hover/th:opacity-90" />;
+        return sortDir === 'asc'
+            ? <ArrowUp className="w-3.5 h-3.5 text-brand-primary" />
+            : <ArrowDown className="w-3.5 h-3.5 text-brand-primary" />;
+    };
 
     useEffect(() => {
         const timer = setTimeout(() => {
@@ -311,11 +435,21 @@ const ProductList: React.FC = () => {
                         <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-text-muted w-4 h-4" />
                         <input
                             type="text"
-                            placeholder="Buscar por nome, SKU ou NCM..."
+                            placeholder="Buscar por nome, Cód. ERP (ex: 6627), SKU, marca ou NCM..."
                             value={search}
                             onChange={(e) => setSearch(e.target.value)}
-                            className="w-full bg-bg-deep border border-border-subtle rounded-md py-1.5 pl-9 pr-4 text-sm text-text-primary placeholder:text-text-muted focus:border-brand-primary outline-none transition-colors"
+                            className="w-full bg-bg-deep border border-border-subtle rounded-md py-1.5 pl-9 pr-8 text-sm text-text-primary placeholder:text-text-muted focus:border-brand-primary outline-none transition-colors"
                         />
+                        {search && (
+                            <button
+                                type="button"
+                                onClick={() => setSearch('')}
+                                title="Limpar busca"
+                                className="absolute right-2 top-1/2 -translate-y-1/2 text-text-muted hover:text-text-primary bg-surface rounded-full p-0.5 cursor-pointer"
+                            >
+                                <X className="w-3.5 h-3.5" />
+                            </button>
+                        )}
                     </div>
                     <div className="flex flex-wrap items-center gap-3">
                         <div className="inline-flex rounded-md border border-border-subtle bg-bg-deep p-0.5 text-xs font-semibold">
@@ -375,33 +509,70 @@ const ProductList: React.FC = () => {
                     <table className="w-full text-left border-collapse min-w-[1200px]">
                         <thead className="bg-[#f8f9fa] dark:bg-bg-deep text-[11px] font-bold text-text-muted uppercase tracking-wider border-b border-border-subtle sticky top-0 z-10">
                             <tr>
-                                <th className="px-6 py-4 max-w-[320px] md:max-w-[400px]">Produto</th>
-                                <th className="px-6 py-4">SKU / Cód. ERP</th>
-                                <th className="px-6 py-4">Saldo ERP (Novos)</th>
-                                <th className="px-6 py-4">Último Custo / Compra</th>
-                                <th className="px-6 py-4">VLR Revenda</th>
-                                <th className="px-6 py-4">VLR Uso/Consumo</th>
-                                <th className="px-6 py-4">Fiscal (NCM/CMT)</th>
-                                <th className="px-6 py-4">Status</th>
-                                <th className="px-6 py-4"></th>
+                                <th className="px-6 py-4 max-w-[320px] md:max-w-[400px]">
+                                    <button type="button" onClick={() => handleSort('nome')} className="group/th inline-flex items-center gap-1.5 hover:text-text-primary cursor-pointer uppercase">
+                                        Produto {renderSortIcon('nome')}
+                                    </button>
+                                </th>
+                                <th className="px-4 py-4 whitespace-nowrap">
+                                    <button type="button" onClick={() => handleSort('codigo')} className="group/th inline-flex items-center gap-1.5 hover:text-text-primary cursor-pointer uppercase">
+                                        SKU {renderSortIcon('codigo')}
+                                    </button>
+                                </th>
+                                <th className="px-4 py-4 whitespace-nowrap">
+                                    <button type="button" onClick={() => handleSort('cod_erp')} className="group/th inline-flex items-center gap-1.5 hover:text-text-primary cursor-pointer uppercase">
+                                        Cód. ERP {renderSortIcon('cod_erp')}
+                                    </button>
+                                </th>
+                                <th className="px-4 py-4 whitespace-nowrap">
+                                    <button type="button" onClick={() => handleSort('saldo')} className="group/th inline-flex items-center gap-1.5 hover:text-text-primary cursor-pointer uppercase">
+                                        Saldo ERP (Novos) {renderSortIcon('saldo')}
+                                    </button>
+                                </th>
+                                <th className="px-4 py-4 whitespace-nowrap">
+                                    <button type="button" onClick={() => handleSort('custo')} className="group/th inline-flex items-center gap-1.5 hover:text-text-primary cursor-pointer uppercase">
+                                        Último Custo / Compra {renderSortIcon('custo')}
+                                    </button>
+                                </th>
+                                <th className="px-4 py-4 whitespace-nowrap">
+                                    <button type="button" onClick={() => handleSort('vlr_revenda')} className="group/th inline-flex items-center gap-1.5 hover:text-text-primary cursor-pointer uppercase">
+                                        VLR Revenda {renderSortIcon('vlr_revenda')}
+                                    </button>
+                                </th>
+                                <th className="px-4 py-4 whitespace-nowrap">
+                                    <button type="button" onClick={() => handleSort('vlr_uso')} className="group/th inline-flex items-center gap-1.5 hover:text-text-primary cursor-pointer uppercase">
+                                        VLR Uso/Consumo {renderSortIcon('vlr_uso')}
+                                    </button>
+                                </th>
+                                <th className="px-4 py-4 whitespace-nowrap">
+                                    <button type="button" onClick={() => handleSort('ncm')} className="group/th inline-flex items-center gap-1.5 hover:text-text-primary cursor-pointer uppercase">
+                                        Fiscal (NCM/CMT) {renderSortIcon('ncm')}
+                                    </button>
+                                </th>
+                                <th className="px-4 py-4 whitespace-nowrap">
+                                    <button type="button" onClick={() => handleSort('status')} className="group/th inline-flex items-center gap-1.5 hover:text-text-primary cursor-pointer uppercase">
+                                        Status {renderSortIcon('status')}
+                                    </button>
+                                </th>
+                                <th className="px-4 py-4"></th>
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-border-subtle bg-surface">
                             <AnimatePresence mode='popLayout'>
                                 {loading ? (
                                     <tr>
-                                        <td colSpan={6} className="px-6 py-12 text-center text-text-muted">
+                                        <td colSpan={10} className="px-6 py-12 text-center text-text-muted">
                                             <Loader2 className="w-8 h-8 animate-spin mx-auto mb-2 text-brand-primary" />
                                             Carregando produtos...
                                         </td>
                                     </tr>
-                                ) : products.length === 0 ? (
+                                ) : sortedProducts.length === 0 ? (
                                     <tr>
-                                        <td colSpan={8} className="px-6 py-12 text-center text-text-muted">
+                                        <td colSpan={10} className="px-6 py-12 text-center text-text-muted">
                                             Nenhum produto cadastrado.
                                         </td>
                                     </tr>
-                                ) : products.slice((currentPage - 1) * ITEMS_PER_PAGE, currentPage * ITEMS_PER_PAGE).map((product, i) => (
+                                ) : sortedProducts.slice((currentPage - 1) * ITEMS_PER_PAGE, currentPage * ITEMS_PER_PAGE).map((product, i) => (
                                     <motion.tr
                                         initial={{ opacity: 0, y: 10 }}
                                         animate={{ opacity: 1, y: 0 }}
@@ -423,24 +594,29 @@ const ProductList: React.FC = () => {
                                                 <div className="flex flex-col min-w-0">
                                                     <Tooltip content={<div className="max-w-xs">{product.nome}</div>}>
                                                         <span className="font-semibold text-text-primary text-sm line-clamp-2 text-left">
-                                                            {product.nome}
+                                                            <HighlightText text={product.nome} query={search} />
                                                         </span>
                                                     </Tooltip>
                                                     <span className="text-xs text-text-muted mt-0.5">{product.unidade || 'UN'} | {product.categoria || 'Sem categoria'}</span>
                                                 </div>
                                             </div>
                                         </td>
-                                        <td className="px-6 py-4 whitespace-nowrap">
-                                            <div className="flex flex-col gap-1">
-                                                <span className="text-sm font-mono text-text-muted bg-bg-deep px-2 py-0.5 rounded border border-border-subtle w-fit">
-                                                    {product.codigo}
-                                                </span>
-                                                {(product.codigo_service || product.inside_stocks?.find(s => String(s.empresa_erp) === '1')?.cod_produto_erp) && (
-                                                    <span className="text-[10px] font-mono font-bold text-cyan-600 dark:text-cyan-400">
-                                                        ERP #{product.codigo_service || product.inside_stocks?.find(s => String(s.empresa_erp) === '1')?.cod_produto_erp}
+                                        <td className="px-4 py-4 whitespace-nowrap">
+                                            <span className="text-sm font-mono text-text-muted bg-bg-deep px-2 py-0.5 rounded border border-border-subtle w-fit">
+                                                <HighlightText text={product.codigo || ''} query={search} />
+                                            </span>
+                                        </td>
+                                        <td className="px-4 py-4 whitespace-nowrap">
+                                            {(() => {
+                                                const erpCode = product.codigo_service || product.inside_stocks?.find(s => String(s.empresa_erp) === '1')?.cod_produto_erp;
+                                                return erpCode ? (
+                                                    <span className="text-xs font-mono font-bold text-cyan-700 dark:text-cyan-300 bg-cyan-500/10 border border-cyan-500/20 px-2 py-0.5 rounded">
+                                                        #{erpCode}
                                                     </span>
-                                                )}
-                                            </div>
+                                                ) : (
+                                                    <span className="text-xs text-text-muted">-</span>
+                                                );
+                                            })()}
                                         </td>
                                         <td className="px-6 py-4 whitespace-nowrap">
                                             {(() => {
@@ -595,10 +771,10 @@ const ProductList: React.FC = () => {
                 </div>
 
                 {/* Paginação */}
-                {products.length > 0 && (
+                {sortedProducts.length > 0 && (
                     <div className="p-4 border-t border-border-subtle flex items-center justify-between bg-surface rounded-b-lg">
                         <div className="text-sm text-text-muted">
-                            Mostrando <span className="font-medium text-text-primary">{(currentPage - 1) * ITEMS_PER_PAGE + 1}</span> a <span className="font-medium text-text-primary">{Math.min(currentPage * ITEMS_PER_PAGE, products.length)}</span> de <span className="font-medium text-text-primary">{products.length}</span> produtos
+                            Mostrando <span className="font-medium text-text-primary">{(currentPage - 1) * ITEMS_PER_PAGE + 1}</span> a <span className="font-medium text-text-primary">{Math.min(currentPage * ITEMS_PER_PAGE, sortedProducts.length)}</span> de <span className="font-medium text-text-primary">{sortedProducts.length}</span> produtos
                         </div>
                         <div className="flex items-center gap-2">
                             <button
@@ -610,12 +786,12 @@ const ProductList: React.FC = () => {
                             </button>
                             
                             <div className="flex items-center gap-1">
-                                {Array.from({ length: Math.ceil(products.length / ITEMS_PER_PAGE) }).map((_, idx) => {
+                                {Array.from({ length: Math.ceil(sortedProducts.length / ITEMS_PER_PAGE) }).map((_, idx) => {
                                     const page = idx + 1;
                                     // Mostra max 5 botões de paginação
                                     if (
                                         page === 1 || 
-                                        page === Math.ceil(products.length / ITEMS_PER_PAGE) || 
+                                        page === Math.ceil(sortedProducts.length / ITEMS_PER_PAGE) || 
                                         (page >= currentPage - 1 && page <= currentPage + 1)
                                     ) {
                                         return (
@@ -640,8 +816,8 @@ const ProductList: React.FC = () => {
                             </div>
 
                             <button
-                                onClick={() => setCurrentPage(p => Math.min(Math.ceil(products.length / ITEMS_PER_PAGE), p + 1))}
-                                disabled={currentPage === Math.ceil(products.length / ITEMS_PER_PAGE)}
+                                onClick={() => setCurrentPage(p => Math.min(Math.ceil(sortedProducts.length / ITEMS_PER_PAGE), p + 1))}
+                                disabled={currentPage === Math.ceil(sortedProducts.length / ITEMS_PER_PAGE)}
                                 className="p-2 rounded-md border border-border-subtle text-text-muted hover:bg-bg-deep hover:text-text-primary disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                             >
                                 <ChevronRight className="w-4 h-4" />
