@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { Search, X, Loader2, PackageOpen, Plus, Database, Info, Building2, Tag, Coins, Boxes, ReceiptText } from 'lucide-react';
 import { api } from '../../services/api';
 import { Button } from '../ui/Button';
@@ -17,6 +17,36 @@ interface ProductSearchModalProps {
   onlyErpCorrelated?: boolean;
   multiSelect?: boolean;
   onSelectMany?: (products: Product[]) => void;
+}
+
+function HighlightText({ text, query }: { text: string; query: string }) {
+  const clean = query.trim();
+  if (!clean || !text) return <>{text}</>;
+  const tokens = Array.from(
+    new Set(
+      clean
+        .split(/[\s,;]+/)
+        .map((t) => t.trim())
+        .filter((t) => t.length >= 2)
+    )
+  );
+  if (tokens.length === 0) return <>{text}</>;
+  const escaped = tokens.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const regex = new RegExp(`(${escaped.join('|')})`, 'gi');
+  const parts = text.split(regex);
+  return (
+    <>
+      {parts.map((part, i) =>
+        tokens.some((t) => part.toLowerCase() === t.toLowerCase()) ? (
+          <mark key={i} className="bg-amber-200/70 dark:bg-amber-500/30 text-inherit rounded px-0.5 font-bold">
+            {part}
+          </mark>
+        ) : (
+          <span key={i}>{part}</span>
+        )
+      )}
+    </>
+  );
 }
 
 export function ProductSearchModal({
@@ -38,6 +68,7 @@ export function ProductSearchModal({
   const [isQuickCreateOpen, setIsQuickCreateOpen] = useState(false);
   const [selectedProducts, setSelectedProducts] = useState<Product[]>([]);
   const [onlyAvailable, setOnlyAvailable] = useState(false);
+  const [sortBy, setSortBy] = useState<'relevance' | 'stock' | 'cost'>('relevance');
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -52,6 +83,7 @@ export function ProductSearchModal({
   useEffect(() => {
     if (!isOpen) return;
 
+    const controller = new AbortController();
     const delayDebounceFn = setTimeout(() => {
       async function fetchProducts() {
         setIsSearching(true);
@@ -90,19 +122,40 @@ export function ProductSearchModal({
             params.only_available = true;
           }
 
-          const res = await api.get('/cadastro/produtos', { params });
+          const res = await api.get('/cadastro/produtos', { params, signal: controller.signal });
           setResults(res.data);
-        } catch (err) {
+        } catch (err: any) {
+          if (err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') return;
           console.error('Erro ao buscar produtos', err);
         } finally {
-          setIsSearching(false);
+          if (!controller.signal.aborted) {
+            setIsSearching(false);
+          }
         }
       }
       fetchProducts();
     }, 250);
 
-    return () => clearTimeout(delayDebounceFn);
+    return () => {
+      clearTimeout(delayDebounceFn);
+      controller.abort();
+    };
   }, [searchTerm, salesBudgetId, licitacaoId, salesTeamId, targetEmpresaErp, onlyErpCorrelated, onlyAvailable, isOpen]);
+
+  const sortedResults = useMemo(() => {
+    if (sortBy === 'relevance') return results;
+    const copy = [...results];
+    if (sortBy === 'stock') {
+      const getStock = (p: Product) =>
+        (p.inside_stocks || []).reduce((acc, s) => acc + Number(s.saldo || 0), 0);
+      copy.sort((a, b) => getStock(b) - getStock(a));
+    } else if (sortBy === 'cost') {
+      const getCost = (p: Product) =>
+        Number((p as any).inside_cached_custo ?? p.inside_stocks?.[0]?.custo ?? p.vlr_referencia_revenda ?? 0);
+      copy.sort((a, b) => getCost(a) - getCost(b));
+    }
+    return copy;
+  }, [results, sortBy]);
 
   if (!isOpen) return null;
 
@@ -144,7 +197,7 @@ export function ProductSearchModal({
               </button>
             )}
           </div>
-          <div className="mt-2.5 flex items-center justify-between gap-3">
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-3">
             <label className="inline-flex items-center gap-2 cursor-pointer select-none text-xs font-medium text-text-primary">
               <input
                 type="checkbox"
@@ -154,11 +207,21 @@ export function ProductSearchModal({
               />
               <span>Apenas itens aptos (com Saldo em Estoque ou Cotação &lt; 30 dias)</span>
             </label>
-            {onlyAvailable && (
-              <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded-full">
-                Filtro ativo ({results.length})
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] font-medium text-text-muted">
+                {isSearching ? 'Buscando...' : `${sortedResults.length} resultado(s)`}
               </span>
-            )}
+              <select
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as 'relevance' | 'stock' | 'cost')}
+                className="bg-surface border border-border-subtle rounded-md px-2 py-1 text-[11px] text-text-primary"
+                title="Ordenar resultados"
+              >
+                <option value="relevance">Mais Relevantes</option>
+                <option value="stock">Maior Saldo ERP</option>
+                <option value="cost">Menor Custo</option>
+              </select>
+            </div>
           </div>
         </div>
 
@@ -181,7 +244,7 @@ export function ProductSearchModal({
               </div>
             )}
 
-            {results.map((product) => {
+            {sortedResults.map((product) => {
               const isSelected = multiSelect && selectedProducts.some(p => p.id === product.id);
 
               const s1 =
@@ -241,7 +304,9 @@ export function ProductSearchModal({
                     )}
                     <div className="flex-1 flex flex-col min-w-0 pr-4">
                       <div className="flex items-center gap-2 mb-1">
-                        <span className="font-semibold text-text-primary break-words whitespace-normal">{product.nome}</span>
+                        <span className="font-semibold text-text-primary break-words whitespace-normal">
+                          <HighlightText text={product.nome} query={searchTerm} />
+                        </span>
                       </div>
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-text-muted">
                         {product.codigo && (

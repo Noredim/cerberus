@@ -377,7 +377,7 @@ class ProductService:
 
             is_pure_code = re.sub(r'[\.\-\/\s]', '', q_stripped).isdigit()
 
-            def _build_single_token_filter(tok: str):
+            def _build_single_token_filter(tok: str, include_desc: bool = True):
                 tok_clean = tok.strip().strip(':')
                 if not tok_clean:
                     return True
@@ -386,13 +386,14 @@ class ProductService:
 
                 t_clauses = [
                     unaccent_ilike(Product.nome, tok_clean),
-                    unaccent_ilike(func.coalesce(Product.descricao, ''), tok_clean),
                     unaccent_ilike(func.coalesce(Product.codigo, ''), tok_clean),
                     unaccent_ilike(func.coalesce(Product.marca, ''), tok_clean),
                     unaccent_ilike(func.coalesce(Product.fabricante, ''), tok_clean),
-                    unaccent_ilike(func.coalesce(Product.categoria, ''), tok_clean),
                     func.coalesce(Product.ncm_codigo, '').ilike(f"%{tok_clean}%"),
                 ]
+                if include_desc:
+                    t_clauses.append(unaccent_ilike(func.coalesce(Product.descricao, ''), tok_clean))
+                    t_clauses.append(unaccent_ilike(func.coalesce(Product.categoria, ''), tok_clean))
 
                 if tok_alnum and len(tok_alnum) >= 2:
                     t_clauses.append(u_nome_alnum.ilike(func.unaccent(f"%{tok_alnum}%")))
@@ -433,7 +434,8 @@ class ProductService:
                 return or_(*t_clauses)
 
             # Cada token digitado deve estar presente em algum campo do produto (Nome, SKU, Inside ERP, NCM, Marca, Fabricante, Categoria ou Descrição)
-            token_and_filter = and_(*[_build_single_token_filter(t) for t in tokens])
+            token_and_filter = and_(*[_build_single_token_filter(t, include_desc=True) for t in tokens])
+            core_token_and_filter = and_(*[_build_single_token_filter(t, include_desc=False) for t in tokens])
 
             full_filters = [
                 token_and_filter,
@@ -490,13 +492,15 @@ class ProductService:
                 relevance_whens.append((u_nome.ilike(func.unaccent(f"{q_stripped}%")), 700))
                 relevance_whens.append((u_nome.op('~*')(rf'\m{q_escaped}'), 600))
 
-            # 4. Multi-token matches (ex: "nobreak 1400 nhs" ou "camera 4mp intelbras")
+            # 4. Multi-token matches (ex: "fonte conv", "nobreak 1400 nhs" ou "camera 4mp intelbras")
             if len(tokens) > 1:
-                relevance_whens.append((u_nome.ilike(func.unaccent(f"%{q_stripped}%")), 580))
+                relevance_whens.append((u_nome.ilike(func.unaccent(f"{q_stripped}%")), 920))
+                relevance_whens.append((u_nome.ilike(func.unaccent(f"%{q_stripped}%")), 880))
                 token_word_starts = [u_nome.op('~*')(rf'\m{re.escape(t)}') for t in tokens]
-                relevance_whens.append((and_(*token_word_starts), 540))
-                relevance_whens.append((and_(*[u_nome.ilike(func.unaccent(f"%{t}%")) for t in tokens]), 500))
-                relevance_whens.append((token_and_filter, 450))
+                relevance_whens.append((and_(*token_word_starts), 840))
+                relevance_whens.append((and_(*[u_nome.ilike(func.unaccent(f"%{t}%")) for t in tokens]), 780))
+                relevance_whens.append((core_token_and_filter, 600))
+                relevance_whens.append((token_and_filter, 180))
 
             if has_trailing_space:
                 relevance_whens.append((u_nome.ilike(func.unaccent(f"{q_stripped}%")), 500))
