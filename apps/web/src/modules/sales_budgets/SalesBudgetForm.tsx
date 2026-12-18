@@ -2655,7 +2655,50 @@ export function SalesBudgetForm() {
         ri.tipo_contrato_kit !== 'INSTALACAO' && 
         !ri.is_kit_instalacao
       );
-      validRentals.forEach(ri => {
+
+      // Agrupar kits de locação/mensalidade conforme os agrupamentos configurados (proposalCustomGroupings)
+      const groupedKitIds = new Set<string>();
+      (proposalCustomGroupings || []).forEach(grp => {
+        const grpRentals = validRentals.filter(
+          ri => ri.opportunity_kit_id && grp.kit_ids?.includes(ri.opportunity_kit_id)
+        );
+        if (grpRentals.length === 0) return;
+
+        grpRentals.forEach(ri => {
+          if (ri.opportunity_kit_id) groupedKitIds.add(ri.opportunity_kit_id);
+        });
+
+        const maxPrazo = Math.max(...grpRentals.map(ri => ri.prazo_contrato || 0));
+        if (maxPrazo > 0 && dataVencimentoInicial) {
+          for (let m = 1; m <= maxPrazo; m++) {
+            const valorMensalGrupo = grpRentals.reduce((acc, ri) => {
+              const p = ri.prazo_contrato || 0;
+              if (m <= p) {
+                return acc + (ri.valor_mensal || 0) * (ri.quantidade || 1);
+              }
+              return acc;
+            }, 0);
+            if (valorMensalGrupo > 0) {
+              const baseDate = new Date(dataVencimentoInicial + 'T12:00:00');
+              baseDate.setMonth(baseDate.getMonth() + m);
+              const dataPrevista = baseDate.toISOString().slice(0, 10);
+              leases.push({
+                numero_parcela: m,
+                descricao: `Mensalidade ${m}/${maxPrazo} - ${grp.nome_grupo}`,
+                data_prevista: dataPrevista,
+                valor_previsto: Number(valorMensalGrupo.toFixed(2)),
+                tipo_movimento: 'RECEBIMENTO',
+                status: 'PREVISTO'
+              });
+            }
+          }
+        }
+      });
+
+      const ungroupedRentals = validRentals.filter(
+        ri => !ri.opportunity_kit_id || !groupedKitIds.has(ri.opportunity_kit_id)
+      );
+      ungroupedRentals.forEach(ri => {
         const prazo = ri.prazo_contrato || 0;
         const valorMensal = (ri.valor_mensal || 0) * (ri.quantidade || 1);
         if (valorMensal > 0 && prazo > 0 && dataVencimentoInicial) {
@@ -2687,7 +2730,7 @@ export function SalesBudgetForm() {
     };
 
     simulate();
-  }, [formaPagamentoId, dataVencimentoInicial, totals.venda, rentalItems, salesFormasPagamento, isReadonly]);
+  }, [formaPagamentoId, dataVencimentoInicial, totals.venda, rentalItems, salesFormasPagamento, isReadonly, proposalCustomGroupings]);
 
 
 
