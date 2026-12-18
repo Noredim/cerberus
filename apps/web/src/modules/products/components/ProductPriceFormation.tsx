@@ -26,6 +26,7 @@ interface BudgetItem {
 
 interface PriceFormationProps {
   basePrice: number;
+  erpCost?: number;
   stFlag: boolean;
   bitFlag: boolean;
   importadoFlag: boolean;
@@ -44,6 +45,7 @@ function applyIcmsCap(icmsRaw: number): number {
 
 export const ProductPriceFormation: React.FC<PriceFormationProps> = ({
   basePrice,
+  erpCost = 0,
   stFlag,
   bitFlag,
   importadoFlag,
@@ -107,6 +109,11 @@ export const ProductPriceFormation: React.FC<PriceFormationProps> = ({
   // DIFAL Calculated
   const [valorDifal, setValorDifal] = useState(0);
   const [isInterstate, setIsInterstate] = useState(true);
+  const [conferenciaTimestamp, setConferenciaTimestamp] = useState<string | null>(null);
+
+  const handleCalcularConferencia = () => {
+    setConferenciaTimestamp(new Date().toLocaleTimeString('pt-BR'));
+  };
 
   useEffect(() => {
     setValorUnitario(initialValorUnitario);
@@ -322,9 +329,43 @@ export const ProductPriceFormation: React.FC<PriceFormationProps> = ({
         <div className="lg:col-span-2 space-y-6">
           {/* Dados Base */}
           <div className="bg-surface border border-border-subtle rounded-xl p-6">
-            <h3 className="text-sm font-bold text-text-primary uppercase tracking-wider mb-4 border-b border-border-subtle pb-2">
-              Valores Base
-            </h3>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-4 border-b border-border-subtle pb-2">
+              <div>
+                <h3 className="text-sm font-bold text-text-primary uppercase tracking-wider">
+                  Valores Base (Conferência em Tela)
+                </h3>
+                <p className="text-[11px] text-text-muted">
+                  Altere os valores para simular custos de Revenda e Comodato — não altera o cadastro salvo.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {erpCost > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setValorUnitario(erpCost);
+                      setConferenciaTimestamp(new Date().toLocaleTimeString('pt-BR'));
+                    }}
+                    className="px-2.5 py-1.5 rounded-md text-xs font-semibold bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 border border-cyan-500/30 hover:bg-cyan-500/20 transition-colors cursor-pointer"
+                  >
+                    Usar Custo ERP ({fmt(erpCost)})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleCalcularConferencia}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-bold bg-brand-primary text-white hover:opacity-90 transition-opacity cursor-pointer shadow-xs"
+                >
+                  <Calculator className="w-3.5 h-3.5" />
+                  Calcular Conferência
+                </button>
+              </div>
+            </div>
+            {conferenciaTimestamp && (
+              <div className="mb-3 px-3 py-1.5 rounded-md bg-emerald-500/10 border border-emerald-500/20 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                Conferência calculada em tela às {conferenciaTimestamp} (Revenda: {fmt(custoUnitFinal)} | Comodato/Locação: {fmt(valorUnitario + valorIpiUnit + valorFreteUnit + valorDifal)}) — nenhum dado foi gravado no banco.
+              </div>
+            )}
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-1.5">
                 <label className="text-xs font-bold text-text-muted">

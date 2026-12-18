@@ -6,7 +6,7 @@ from uuid import UUID
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
-from src.modules.companies.models import Company
+from src.modules.companies.models import Company, CompanySalesParameter
 from src.modules.ibscbs.calculator_service import calculate_single_item, load_calendar_rates
 from src.modules.ibscbs.models import IbsCbsHomologationScenario
 from src.modules.ibscbs.public_gov_service import evaluate_public_contract
@@ -141,17 +141,56 @@ def search_products_for_homologation(
     q: Optional[str] = None,
     limit: int = 30,
 ) -> List[Dict[str, Any]]:
-    from sqlalchemy import or_
-    from src.modules.products.models import Product
+    from sqlalchemy import String, and_, exists, func, or_
+    from src.modules.products.models import Product, ProductInsideStock
     from src.modules.purchase_budgets.models import PurchaseBudget
 
-    query = db.query(Product).filter(Product.tenant_id == tenant_id, Product.ativo.is_(True))
-    if q and q.strip():
-        like = f"%{q.strip()}%"
-        query = query.filter(
-            or_(Product.nome.ilike(like), Product.codigo.ilike(like), Product.ncm_codigo.ilike(like))
+    # Filtra estritamente produtos vinculados ao estoque da Stelmat (Empresa ERP 1 - NOVOS)
+    stelmat_stock_exists = exists().where(
+        and_(
+            ProductInsideStock.product_id == Product.id,
+            ProductInsideStock.empresa_erp == "1",
         )
-    prods = query.order_by(Product.nome.asc()).limit(limit).all()
+    )
+    query = db.query(Product).filter(
+        Product.tenant_id == tenant_id,
+        Product.ativo.is_(True),
+        stelmat_stock_exists,
+    )
+    if q and q.strip():
+        tokens = [t.strip() for t in q.strip().split() if t.strip()]
+        for tok in tokens:
+            like = f"%{tok}%"
+            tok_clauses = [
+                Product.nome.ilike(like),
+                Product.codigo.ilike(like),
+                Product.ncm_codigo.ilike(like),
+                func.cast(Product.codigo_service, String).ilike(like),
+                exists().where(
+                    and_(
+                        ProductInsideStock.product_id == Product.id,
+                        ProductInsideStock.empresa_erp == "1",
+                        func.cast(ProductInsideStock.cod_produto_erp, String).ilike(like),
+                    )
+                ),
+            ]
+            query = query.filter(or_(*tok_clauses))
+
+    has_erp_cost = exists().where(
+        and_(
+            ProductInsideStock.product_id == Product.id,
+            ProductInsideStock.empresa_erp == "1",
+            ProductInsideStock.custo > 0,
+        )
+    )
+    has_erp_stock = exists().where(
+        and_(
+            ProductInsideStock.product_id == Product.id,
+            ProductInsideStock.empresa_erp == "1",
+            ProductInsideStock.saldo > 0,
+        )
+    )
+    prods = query.order_by(has_erp_cost.desc(), has_erp_stock.desc(), Product.nome.asc()).limit(limit).all()
     out = []
     for p in prods:
         st_lkp = _lookup_ncm_st_bit(db, tenant_id, p.ncm_codigo, uf_destino)
@@ -162,8 +201,11 @@ def search_products_for_homologation(
             if pb and pb.supplier:
                 sup_obj = pb.supplier
         sup_info = _resolve_supplier_regime(sup_obj)
+        st1 = next((s for s in (p.inside_stocks or []) if str(s.empresa_erp) == "1"), None)
         custo = _f(
-            getattr(p, "vlr_referencia_revenda", None)
+            (st1.custo if st1 and _f(st1.custo) > 0 else None)
+            or getattr(p, "inside_cached_custo", None)
+            or getattr(p, "vlr_referencia_revenda", None)
             or getattr(p, "vlr_referencia_uso_consumo", None)
             or getattr(p, "custo_medio", None)
             or 0
@@ -171,6 +213,8 @@ def search_products_for_homologation(
         out.append({
             "product_id": str(p.id),
             "codigo": p.codigo,
+            "cod_produto_erp": st1.cod_produto_erp if st1 else getattr(p, "codigo_service", None),
+            "saldo_erp": _f(st1.saldo if st1 else getattr(p, "inside_cached_saldo", 0)),
             "nome": p.nome,
             "ncm_codigo": p.ncm_codigo or "",
             "custo_unitario": _r2(custo),
@@ -185,6 +229,60 @@ def search_products_for_homologation(
             "eh_bit": st_lkp["eh_bit"],
         })
     return out
+
+
+def search_services_for_homologation(
+    db: Session,
+    tenant_id: str,
+    q: Optional[str] = None,
+    limit: int = 30,
+) -> List[Dict[str, Any]]:
+    from src.modules.own_services.models import OwnService
+    from src.modules.products.models import Product
+
+    out: List[Dict[str, Any]] = []
+    q_clean = (q or "").strip()
+
+    own_q = db.query(OwnService).filter(OwnService.tenant_id == tenant_id, OwnService.ativo.is_(True))
+    if q_clean:
+        own_q = own_q.filter(OwnService.nome_servico.ilike(f"%{q_clean}%"))
+    for sv in own_q.order_by(OwnService.nome_servico.asc()).limit(limit).all():
+        out.append({
+            "service_id": str(sv.id),
+            "origem": "SERVICO_PROPRIO",
+            "codigo": f"SRV-{sv.codigo_service}" if sv.codigo_service else "SRV",
+            "nome": sv.nome_servico,
+            "nbs_codigo": "1.1502",
+            "custo_unitario": 0.0,
+            "origem_custo_servico": "FOLHA_PROPRIA",
+            "aliq_iss_atual": 5.0,
+        })
+
+    prod_q = db.query(Product).filter(
+        Product.tenant_id == tenant_id,
+        Product.ativo.is_(True),
+        Product.tipo == "SERVICO",
+    )
+    if q_clean:
+        prod_q = prod_q.filter(Product.nome.ilike(f"%{q_clean}%"))
+    for p in prod_q.order_by(Product.nome.asc()).limit(limit).all():
+        custo = _f(
+            getattr(p, "inside_cached_custo", None)
+            or getattr(p, "vlr_referencia_revenda", None)
+            or getattr(p, "custo_medio", None)
+            or 0
+        )
+        out.append({
+            "service_id": str(p.id),
+            "origem": "CATALOGO_SERVICO",
+            "codigo": p.codigo,
+            "nome": p.nome,
+            "nbs_codigo": "1.1502",
+            "custo_unitario": _r2(custo),
+            "origem_custo_servico": "TERCEIRO_REGULAR" if custo > 0 else "FOLHA_PROPRIA",
+            "aliq_iss_atual": 5.0,
+        })
+    return out[:limit]
 
 
 def list_opportunities_for_homologation(
@@ -573,15 +671,32 @@ def _compute_purchase_waterfall(
     v_icms_orig = _r2(bc_icms_orig * (aliq_icms_orig / 100.0) * fator_icms_iss) if aliq_icms_orig > 0 else 0.0
     cred_icms_entrada = v_icms_orig if (regime_forn == "REGULAR" and not tem_st) else 0.0
 
-    # ST / Antecipacao na entrada
+    # ST / Antecipacao na entrada (Regra oficial MT: MVA direto + Fator BIT 0,4117 quando BIT, ou Crédito Outorgado 12% quando sem BIT)
     mva_orig = _f(item.get("mva_percent"))
     aliq_intra_dest = UF_INTERNAL_RATES.get(uf_empresa, 17.0)
-    mva_ajustada = mva_orig
-    if tem_st and mva_orig > 0 and uf_forn != uf_empresa and aliq_intra_dest > 0:
-        mva_ajustada = (((1.0 + mva_orig / 100.0) * (1.0 - aliq_icms_orig / 100.0) / (1.0 - aliq_intra_dest / 100.0)) - 1.0) * 100.0
-    bc_st = _r2((c_mercadoria + v_ipi + v_frete) * (1.0 + max(0.0, mva_ajustada) / 100.0) * bit_fator_base) if tem_st else 0.0
-    icms_st_bruto = _r2(bc_st * (aliq_intra_dest / 100.0) * fator_icms_iss) if tem_st else 0.0
-    v_icms_st_entrada = _r2(max(0.0, icms_st_bruto - v_icms_orig)) if tem_st else 0.0
+    mva_aplicada = mva_orig
+    if tem_st and mva_orig > 0 and uf_forn != uf_empresa and uf_empresa != "MT" and aliq_intra_dest > 0:
+        mva_aplicada = (((1.0 + mva_orig / 100.0) * (1.0 - aliq_icms_orig / 100.0) / (1.0 - aliq_intra_dest / 100.0)) - 1.0) * 100.0
+
+    bc_st = _r2((c_mercadoria + v_ipi + v_frete) * (1.0 + max(0.0, mva_aplicada) / 100.0)) if tem_st else 0.0
+    icms_st_normal = 0.0
+    cred_outorgado_st = 0.0
+    v_icms_st_entrada = 0.0
+    if tem_st:
+        if eh_bit:
+            fator_bit_mt = 0.4117
+            icms_st_saida_mt = _r2(bc_st * fator_bit_mt * (aliq_intra_dest / 100.0) * fator_icms_iss)
+            icms_cred_mt = _r2(c_mercadoria * fator_bit_mt * (min(aliq_icms_orig, 7.0) / 100.0) * fator_icms_iss)
+            icms_st_normal = _r2(max(0.0, icms_st_saida_mt - icms_cred_mt))
+            v_icms_st_entrada = icms_st_normal
+        else:
+            icms_cred_mt = _r2(c_mercadoria * (min(aliq_icms_orig, 7.0) / 100.0) * fator_icms_iss) if uf_empresa == "MT" else v_icms_orig
+            icms_st_normal = _r2(max(0.0, (bc_st * (aliq_intra_dest / 100.0) * fator_icms_iss) - icms_cred_mt))
+            if uf_empresa == "MT":
+                cred_outorgado_st = _r2(icms_st_normal * 0.12)
+                v_icms_st_entrada = _r2(max(0.0, icms_st_normal - cred_outorgado_st))
+            else:
+                v_icms_st_entrada = icms_st_normal
 
     # DIFAL na entrada (compra interestadual de ativo/locacao ou uso sem ST)
     v_difal_entrada = 0.0
@@ -590,9 +705,16 @@ def _compute_purchase_waterfall(
         aliq_difal_ent = _r2((aliq_intra_dest - aliq_icms_orig) * fator_icms_iss)
         v_difal_entrada = _r2(c_mercadoria * (aliq_difal_ent / 100.0))
 
-    # PIS/COFINS entrada
-    cred_pis = _r2(c_mercadoria * 0.0165) if (pis_cofins_vigente > 0 and regime_forn == "REGULAR") else 0.0
-    cred_cofins = _r2(c_mercadoria * 0.0760) if (pis_cofins_vigente > 0 and regime_forn == "REGULAR") else 0.0
+    # PIS/COFINS e CBS/IBS na entrada
+    origem_custo_srv = str(item.get("origem_custo_servico") or "").upper()
+    is_folha_propria = (natureza == "SERVICO" and origem_custo_srv == "FOLHA_PROPRIA")
+    eff_regime_entrada = (
+        "REGULAR" if (natureza == "SERVICO" and origem_custo_srv == "TERCEIRO_REGULAR")
+        else ("SIMPLES_DAS" if (natureza == "SERVICO" and origem_custo_srv == "TERCEIRO_SIMPLES") else regime_forn)
+    )
+
+    cred_pis = _r2(c_mercadoria * 0.0165) if (not is_folha_propria and pis_cofins_vigente > 0 and eff_regime_entrada == "REGULAR") else 0.0
+    cred_cofins = _r2(c_mercadoria * 0.0760) if (not is_folha_propria and pis_cofins_vigente > 0 and eff_regime_entrada == "REGULAR") else 0.0
 
     # CBS / IBS entrada (por fora sobre mercadoria + frete)
     calc_entrada = calculate_single_item(
@@ -603,7 +725,7 @@ def _compute_purchase_waterfall(
             "ncm_codigo": ncm if natureza != "SERVICO" else None,
             "nbs_codigo": nbs if natureza == "SERVICO" else None,
             "direcao": "ENTRADA",
-            "regime_emitente": regime_forn,
+            "regime_emitente": eff_regime_entrada if not is_folha_propria else "SIMPLES_DAS",
             "data_fato_gerador": dt.isoformat(),
             "uf_origem": uf_forn,
             "municipio_ibge_origem": mun_empresa,
@@ -612,10 +734,10 @@ def _compute_purchase_waterfall(
             "valor_mercadoria": c_mercadoria + v_frete,
         },
     )
-    gera_cred = bool(calc_entrada.get("gera_credito_ordinario", False))
-    bc_ibscbs_ent = _f(calc_entrada["base_calculo"])
-    aliq_cbs_ent = _f(calc_entrada["aliquotas"]["cbs_efetiva"])
-    aliq_ibs_ent = _r2(_f(calc_entrada["aliquotas"]["ibs_uf_efetiva"]) + _f(calc_entrada["aliquotas"]["ibs_mun_efetiva"]))
+    gera_cred = False if is_folha_propria else bool(calc_entrada.get("gera_credito_ordinario", False))
+    bc_ibscbs_ent = 0.0 if is_folha_propria else _f(calc_entrada["base_calculo"])
+    aliq_cbs_ent = 0.0 if is_folha_propria else _f(calc_entrada["aliquotas"]["cbs_efetiva"])
+    aliq_ibs_ent = 0.0 if is_folha_propria else _r2(_f(calc_entrada["aliquotas"]["ibs_uf_efetiva"]) + _f(calc_entrada["aliquotas"]["ibs_mun_efetiva"]))
     cred_cbs = _f(calc_entrada["valores"]["cbs"]) if gera_cred else 0.0
     cred_ibs = _f(calc_entrada["valores"]["ibs_total"]) if gera_cred else 0.0
 
@@ -628,11 +750,36 @@ def _compute_purchase_waterfall(
         {"etapa": "2. (+) Frete / Acessórias", "formula": "Produto × % Frete", "base": c_mercadoria, "aliquota": frete_perc, "valor": v_frete, "efeito": "Compõe Custo"},
         {"etapa": "3. (+) IPI na Compra", "formula": "Produto × % IPI", "base": c_mercadoria, "aliquota": aliq_ipi, "valor": v_ipi, "efeito": "Compõe Custo / Base ST"},
         {"etapa": f"4. ICMS Próprio Origem ({uf_forn}{' c/ BIT' if eh_bit else ''})", "formula": f"Produto{' × 0,4118 (BIT)' if eh_bit else ''} × % ICMS", "base": bc_icms_orig, "aliquota": aliq_icms_orig, "valor": v_icms_orig, "efeito": "Crédito Aproveitável" if cred_icms_entrada > 0 else "Sem Crédito (ST/Simples)"},
-        {"etapa": f"5. (+) ICMS-ST Entrada (MVA Aj. {_pct(mva_ajustada)})", "formula": "(Prod+IPI+Frete)×(1+MVA) - ICMS Orig." if tem_st else "Não sujeito a ST", "base": bc_st, "aliquota": aliq_intra_dest if tem_st else 0.0, "valor": v_icms_st_entrada, "efeito": "Compõe Custo (ST Retida)" if tem_st else "Não Aplicável"},
+        {
+            "etapa": f"5. (+) ICMS-ST Entrada (MVA {_pct(mva_aplicada)})",
+            "formula": (
+                f"ST Normal {_brl(icms_st_normal)} − Créd. Outorg. 12% ({_brl(cred_outorgado_st)})"
+                if (tem_st and not eh_bit and cred_outorgado_st > 0)
+                else ("(Prod+IPI+Frete)×(1+MVA)×17% - ICMS Orig." if tem_st else "Não sujeito a ST")
+            ),
+            "base": bc_st,
+            "aliquota": aliq_intra_dest if tem_st else 0.0,
+            "valor": v_icms_st_entrada,
+            "efeito": "Compõe Custo (ST Retida)" if tem_st else "Não Aplicável",
+            "detalhes": (
+                [
+                    {"label": f"Base c/ MVA ({_pct(mva_aplicada)})", "value": _brl(bc_st)},
+                    {"label": f"ICMS-ST Normal ({_pct(aliq_intra_dest)} − Créd. {min(aliq_icms_orig, 7.0):.0f}%)", "value": _brl(icms_st_normal)},
+                    *(
+                        [{"label": "(–) Créd. Outorgado MT (12%)", "value": f"- {_brl(cred_outorgado_st)}"}]
+                        if cred_outorgado_st > 0
+                        else ([{"label": "Fator BIT aplicado", "value": "0,4117 (carga 7%)"}] if eh_bit else [])
+                    ),
+                    {"label": "(=) ICMS-ST Final", "value": _brl(v_icms_st_entrada), "highlight": True},
+                ]
+                if tem_st
+                else None
+            ),
+        },
         {"etapa": "6. (+) DIFAL na Compra", "formula": "Produto × (Intra - Inter)" if v_difal_entrada > 0 else "Não aplicável", "base": c_mercadoria if v_difal_entrada > 0 else 0.0, "aliquota": aliq_difal_ent, "valor": v_difal_entrada, "efeito": "Compõe Custo" if v_difal_entrada > 0 else "Não Aplicável"},
         {"etapa": "7. PIS / COFINS na Compra", "formula": "Produto × (1,65% + 7,60%)" if pis_cofins_vigente > 0 else f"Extintos em {ano}", "base": c_mercadoria if pis_cofins_vigente > 0 else 0.0, "aliquota": 9.25 if pis_cofins_vigente > 0 else 0.0, "valor": _r2(cred_pis + cred_cofins), "efeito": "Crédito Aproveitável" if (cred_pis + cred_cofins) > 0 else "Zerado / Sem Crédito"},
-        {"etapa": "8. CBS na Compra (Crédito)", "formula": "Base Líq. × % CBS Efetiva", "base": bc_ibscbs_ent, "aliquota": aliq_cbs_ent, "valor": _r2(cred_cbs), "efeito": "Crédito Aproveitável" if cred_cbs > 0 else "Sem Crédito (Fornecedor)"},
-        {"etapa": "9. IBS na Compra (Crédito)", "formula": "Base Líq. × % IBS (UF+Mun)", "base": bc_ibscbs_ent, "aliquota": aliq_ibs_ent, "valor": _r2(cred_ibs), "efeito": "Crédito Aproveitável" if cred_ibs > 0 else "Sem Crédito (Fornecedor)"},
+        {"etapa": "8. CBS na Compra (Crédito)", "formula": "Mão de obra CLT — sem crédito (LC 214/2025)" if is_folha_propria else "Base Líq. × % CBS Efetiva", "base": bc_ibscbs_ent, "aliquota": aliq_cbs_ent, "valor": _r2(cred_cbs), "efeito": "Sem Crédito (Folha CLT)" if is_folha_propria else ("Crédito Aproveitável" if cred_cbs > 0 else "Sem Crédito (Fornecedor)")},
+        {"etapa": "9. IBS na Compra (Crédito)", "formula": "Mão de obra CLT — sem crédito (LC 214/2025)" if is_folha_propria else "Base Líq. × % IBS (UF+Mun)", "base": bc_ibscbs_ent, "aliquota": aliq_ibs_ent, "valor": _r2(cred_ibs), "efeito": "Sem Crédito (Folha CLT)" if is_folha_propria else ("Crédito Aproveitável" if cred_ibs > 0 else "Sem Crédito (Fornecedor)")},
     ]
 
     return {
@@ -649,9 +796,74 @@ def _compute_purchase_waterfall(
         "total_creditos": total_creditos,
         "total_nota_compra": total_nota_compra,
         "custo_liquido_real": custo_liquido_real,
-        "mva_ajustada": _r2(mva_ajustada),
+        "mva_ajustada": _r2(mva_aplicada),
         "cascata_compra": cascata,
     }
+
+
+def _resolve_company_irpj_csll_params(
+    db: Session,
+    company: Optional[Company],
+) -> Dict[str, Any]:
+    regime = (getattr(company, "regime_tributario", None) or "LUCRO_PRESUMIDO").upper()
+    if regime not in ("LUCRO_PRESUMIDO", "LUCRO_REAL", "SIMPLES_NACIONAL"):
+        regime = "LUCRO_PRESUMIDO"
+    sp = None
+    if company:
+        sp = db.query(CompanySalesParameter).filter(CompanySalesParameter.company_id == company.id).first()
+    return {
+        "regime_tributario": regime,
+        "incluir_irpj_csll": True,
+        "incluir_adicional_irpj": True,
+        "bonus_adimplencia_csll": True,
+        "parametros_empresa": {
+            "produto": {"irpj": _f(getattr(sp, "irpj_venda", 0)), "csll": _f(getattr(sp, "csll_venda", 0))},
+            "servico": {"irpj": _f(getattr(sp, "irpj", 0)), "csll": _f(getattr(sp, "csll", 0))},
+            "locacao": {"irpj": _f(getattr(sp, "irpj_locacao", 0)), "csll": _f(getattr(sp, "csll_locacao", 0))},
+            "comodato": {"irpj": _f(getattr(sp, "irpj_comodato", 0)), "csll": _f(getattr(sp, "csll_comodato", 0))},
+        },
+    }
+
+
+def get_company_homologation_params(
+    db: Session,
+    tenant_id: str,
+    company_id: Optional[UUID],
+) -> Dict[str, Any]:
+    company = db.query(Company).filter(Company.id == company_id).first() if company_id else None
+    if not company:
+        company = db.query(Company).filter(Company.tenant_id == tenant_id).first()
+    return _resolve_company_irpj_csll_params(db, company)
+
+
+def _compute_irpj_csll_rates(
+    natureza: str,
+    regime_empresa: str,
+    incluir_irpj_csll: bool,
+    incluir_adicional_irpj: bool,
+    bonus_adimplencia_csll: bool,
+    item: Optional[Dict[str, Any]] = None,
+) -> Dict[str, float]:
+    if not incluir_irpj_csll or regime_empresa == "SIMPLES_NACIONAL":
+        return {"irpj_perc": 0.0, "csll_perc": 0.0, "sobre_lucro": 0.0}
+
+    irpj_base_rate = 25.0 if incluir_adicional_irpj else 15.0  # 15% + 10% adicional (limite atingido)
+    csll_base_rate = 8.0 if bonus_adimplencia_csll else 9.0    # Bônus adimplência Lei 10.637/2002 art. 38
+
+    if regime_empresa == "LUCRO_REAL":
+        irpj_p = _f(item.get("aliq_irpj_perc")) if (item and item.get("aliq_irpj_perc") is not None) else irpj_base_rate
+        csll_p = _f(item.get("aliq_csll_perc")) if (item and item.get("aliq_csll_perc") is not None) else csll_base_rate
+        return {"irpj_perc": irpj_p, "csll_perc": csll_p, "sobre_lucro": 1.0}
+
+    # LUCRO_PRESUMIDO: presuncao legal (8%/12% mercadorias, 32%/32% servicos e locacao)
+    if natureza == "PRODUTO":
+        pres_irpj, pres_csll = 0.08, 0.12
+    else:
+        pres_irpj, pres_csll = 0.32, 0.32
+
+    irpj_p = _f(item.get("aliq_irpj_perc")) if (item and item.get("aliq_irpj_perc") is not None) else round(pres_irpj * irpj_base_rate, 4)
+    csll_p = _f(item.get("aliq_csll_perc")) if (item and item.get("aliq_csll_perc") is not None) else round(pres_csll * csll_base_rate, 4)
+    return {"irpj_perc": irpj_p, "csll_perc": csll_p, "sobre_lucro": 0.0}
 
 
 def _simulate_for_year(
@@ -664,6 +876,10 @@ def _simulate_for_year(
     override_supplier_regime: Optional[str] = None,
     usar_margem_alvo: bool = False,
     margem_alvo_perc: Optional[float] = None,
+    incluir_irpj_csll: bool = True,
+    regime_empresa: str = "LUCRO_PRESUMIDO",
+    incluir_adicional_irpj: bool = True,
+    bonus_adimplencia_csll: bool = True,
 ) -> Dict[str, Any]:
     dt = date(ano, 1, 15)
     rates = load_calendar_rates(db, tenant_id, dt)
@@ -713,6 +929,8 @@ def _simulate_for_year(
     tot_difal_compra = 0.0
     tot_icms_orig_compra = 0.0
     tot_total_nota_compra = 0.0
+    tot_bc_icms = 0.0
+    tot_bc_icms_st = 0.0
     tot_cbs_debito = 0.0
     tot_ibs_uf_debito = 0.0
     tot_ibs_mun_debito = 0.0
@@ -722,6 +940,8 @@ def _simulate_for_year(
     tot_ipi_saida = 0.0
     tot_iss_debito = 0.0
     tot_pis_cofins_debito = 0.0
+    tot_irpj_debito = 0.0
+    tot_csll_debito = 0.0
 
     tot_cbs_credito = 0.0
     tot_ibs_credito = 0.0
@@ -776,11 +996,27 @@ def _simulate_for_year(
             if intra_dest > aliq_icms_saida:
                 difal_saida_frac = ((intra_dest - aliq_icms_saida) / 100.0) * fator_icms_iss
 
-        # Margem de lucro alvo -> gross-up sobre tributos por dentro
+        irpj_csll_cfg = _compute_irpj_csll_rates(
+            natureza=natureza,
+            regime_empresa=regime_empresa,
+            incluir_irpj_csll=incluir_irpj_csll,
+            incluir_adicional_irpj=incluir_adicional_irpj,
+            bonus_adimplencia_csll=bonus_adimplencia_csll,
+            item=item,
+        )
+
+        # Margem de lucro alvo -> gross-up sobre tributos por dentro + IRPJ/CSLL
         v_unit = _f(item.get("valor_unitario_venda"))
         if usar_margem_alvo and margem_alvo_perc is not None:
             carga_por_dentro = icms_efetiva_frac + iss_efetiva_frac + difal_saida_frac + pis_cofins_vigente
-            denom = max(0.05, 1.0 - carga_por_dentro - (margem_alvo_perc / 100.0))
+            m_alvo_frac = margem_alvo_perc / 100.0
+            if irpj_csll_cfg["sobre_lucro"] > 0:
+                t_ir_csll = (irpj_csll_cfg["irpj_perc"] + irpj_csll_cfg["csll_perc"]) / 100.0
+                m_lair = m_alvo_frac / max(0.10, 1.0 - t_ir_csll)
+                denom = max(0.05, 1.0 - carga_por_dentro - m_lair)
+            else:
+                carga_ir_csll_fat = (irpj_csll_cfg["irpj_perc"] + irpj_csll_cfg["csll_perc"]) / 100.0
+                denom = max(0.05, 1.0 - carga_por_dentro - carga_ir_csll_fat - m_alvo_frac)
             v_total = _r2(compra["custo_liquido_real"] / denom) if compra["custo_liquido_real"] > 0 else _r2(qtd * v_unit)
             v_unit = _r2(v_total / qtd) if qtd > 0 else v_total
         else:
@@ -792,6 +1028,23 @@ def _simulate_for_year(
         pis_val = _r2(v_total * (0.0165 if pis_cofins_vigente > 0 else 0.0))
         cofins_val = _r2(v_total * (0.0760 if pis_cofins_vigente > 0 else 0.0))
         difal_saida_val = _r2(v_total * difal_saida_frac)
+
+        rec_liq_item = _r2(v_total - icms_val - iss_val - pis_val - cofins_val - difal_saida_val)
+        lair_item = _r2(rec_liq_item - compra["custo_liquido_real"])
+        if irpj_csll_cfg["sobre_lucro"] > 0:
+            base_ir_item = max(0.0, lair_item)
+            irpj_val = _r2(base_ir_item * (irpj_csll_cfg["irpj_perc"] / 100.0))
+            csll_val = _r2(base_ir_item * (irpj_csll_cfg["csll_perc"] / 100.0))
+            ir_nat_txt = "Sobre Lucro (LAIR)"
+            ir_formula_txt = f"LAIR × {irpj_csll_cfg['irpj_perc']:.2f}% ({'15%+10% Adic.' if incluir_adicional_irpj else '15%'})"
+            csll_formula_txt = f"LAIR × {irpj_csll_cfg['csll_perc']:.2f}% ({'8% Bônus Lei 10.637' if bonus_adimplencia_csll else '9%'})"
+        else:
+            base_ir_item = v_total
+            irpj_val = _r2(base_ir_item * (irpj_csll_cfg["irpj_perc"] / 100.0))
+            csll_val = _r2(base_ir_item * (irpj_csll_cfg["csll_perc"] / 100.0))
+            ir_nat_txt = "Sobre Faturamento (Fora NF)"
+            ir_formula_txt = f"Venda × {irpj_csll_cfg['irpj_perc']:.2f}% (Presumido {'c/ Adic. 10%' if incluir_adicional_irpj else 'Base'})"
+            csll_formula_txt = f"Venda × {irpj_csll_cfg['csll_perc']:.2f}% (Presumido {'c/ Bônus 8%' if bonus_adimplencia_csll else '9%'})"
 
         # IPI / ST na saida
         aliq_ipi_saida = _f(item.get("aliq_ipi_perc")) if natureza == "PRODUTO" else 0.0
@@ -855,6 +1108,8 @@ def _simulate_for_year(
             {"etapa": "8. (+) CBS na Saída (Por Fora)", "formula": "Base Líq. × % CBS Efetiva", "base": v_bc_ibscbs, "aliquota": aliq_cbs_s, "valor": _r2(cbs_deb), "natureza_trib": "Por Fora (vNFTot)"},
             {"etapa": "9. (+) IBS Estadual (UF) na Saída", "formula": "Base Líq. × % IBS UF", "base": v_bc_ibscbs, "aliquota": aliq_ibs_uf_s, "valor": _r2(ibs_uf_deb), "natureza_trib": "Por Fora (vNFTot)"},
             {"etapa": "10. (+) IBS Municipal na Saída", "formula": "Base Líq. × % IBS Mun", "base": v_bc_ibscbs, "aliquota": aliq_ibs_mun_s, "valor": _r2(ibs_mun_deb), "natureza_trib": "Por Fora (vNFTot)"},
+            {"etapa": "11. IRPJ Estimado", "formula": ir_formula_txt if incluir_irpj_csll else "Não incluído", "base": base_ir_item if incluir_irpj_csll else 0.0, "aliquota": round(irpj_csll_cfg["irpj_perc"], 2), "valor": irpj_val, "natureza_trib": ir_nat_txt if incluir_irpj_csll else "Não Aplicado"},
+            {"etapa": "12. CSLL Estimada", "formula": csll_formula_txt if incluir_irpj_csll else "Não incluído", "base": base_ir_item if incluir_irpj_csll else 0.0, "aliquota": round(irpj_csll_cfg["csll_perc"], 2), "valor": csll_val, "natureza_trib": ir_nat_txt if incluir_irpj_csll else "Não Aplicado"},
         ]
 
         tot_receita_bruta += v_total
@@ -865,6 +1120,8 @@ def _simulate_for_year(
         tot_difal_compra += compra["v_difal_entrada"]
         tot_icms_orig_compra += compra["v_icms_orig"]
         tot_total_nota_compra += compra["total_nota_compra"]
+        tot_bc_icms += bc_icms_saida
+        tot_bc_icms_st += bc_st_saida
         tot_cbs_debito += cbs_deb
         tot_ibs_uf_debito += ibs_uf_deb
         tot_ibs_mun_debito += ibs_mun_deb
@@ -874,25 +1131,38 @@ def _simulate_for_year(
         tot_ipi_saida += ipi_saida_val
         tot_iss_debito += iss_val
         tot_pis_cofins_debito += (pis_val + cofins_val)
+        tot_irpj_debito += irpj_val
+        tot_csll_debito += csll_val
 
         tot_cbs_credito += compra["cred_cbs"]
         tot_ibs_credito += compra["cred_ibs"]
         tot_pis_cofins_credito += compra["cred_pis_cofins"]
         tot_icms_credito += compra["cred_icms_entrada"]
 
+        cfop_item = (
+            ("5405" if (venda_interna and tem_st) else ("6403" if (not venda_interna and tem_st) else ("5102" if venda_interna else "6102")))
+            if natureza == "PRODUTO"
+            else ("5933" if natureza == "SERVICO" else "5949")
+        )
         espelho_itens.append({
             "ordem": idx,
+            "codigo_produto": str(item.get("codigo") or item.get("cod_produto_erp") or idx),
             "descricao": item.get("descricao") or f"Item {idx}",
             "natureza": natureza,
             "ncm_nbs": ncm or nbs or "—",
             "cst": calc_saida["enquadramento"]["cst_codigo"],
             "cclasstrib": calc_saida["enquadramento"]["cclasstrib_codigo"],
             "cst_icms": cst_icms_venda,
+            "cfop": cfop_item,
+            "unidade": str(item.get("unidade") or ("SV" if natureza == "SERVICO" else "UN")).upper()[:6],
             "tem_st": tem_st,
             "eh_bit": eh_bit,
             "quantidade": qtd,
             "valor_unitario": _r2(v_unit),
             "valor_total": v_total,
+            "bc_icms": _r2(bc_icms_saida),
+            "aliq_icms": _r2(aliq_icms_saida * bit_fator_base * fator_icms_iss) if aliq_icms_saida > 0 else 0.0,
+            "aliq_ipi": _r2(aliq_ipi_saida),
             "base_ibscbs": _r2(v_bc_ibscbs),
             "aliq_cbs_perc": aliq_cbs_s,
             "valor_cbs": _r2(cbs_deb),
@@ -939,7 +1209,9 @@ def _simulate_for_year(
     tot_creditos = _r2(tot_cbs_credito + tot_ibs_credito + tot_pis_cofins_credito + tot_icms_credito)
     receita_liquida = _r2(tot_receita_bruta - tot_tributos_por_dentro)
     custo_liquido = _r2(tot_total_nota_compra - tot_creditos)
-    lucro_bruto = _r2(receita_liquida - custo_liquido)
+    lucro_antes_irpj_csll = _r2(receita_liquida - custo_liquido)
+    irpj_csll_total = _r2(tot_irpj_debito + tot_csll_debito)
+    lucro_bruto = _r2(lucro_antes_irpj_csll - irpj_csll_total)
     margem_liq = _r2((lucro_bruto / tot_receita_bruta * 100.0) if tot_receita_bruta > 0 else 0.0)
 
     return {
@@ -956,6 +1228,8 @@ def _simulate_for_year(
         "totais": {
             "receita_bruta": _r2(tot_receita_bruta),
             "v_nftot": _r2(tot_receita_bruta + tot_tributos_por_fora),
+            "bc_icms_total": _r2(tot_bc_icms),
+            "bc_icms_st_total": _r2(tot_bc_icms_st),
             "cbs_debito": _r2(tot_cbs_debito),
             "ibs_uf_debito": _r2(tot_ibs_uf_debito),
             "ibs_mun_debito": _r2(tot_ibs_mun_debito),
@@ -987,6 +1261,10 @@ def _simulate_for_year(
             "custo_liquido": custo_liquido,
             "cbs_liquido_recolher": _r2(max(0.0, tot_cbs_debito - tot_cbs_credito)),
             "ibs_liquido_recolher": _r2(max(0.0, (tot_ibs_uf_debito + tot_ibs_mun_debito) - tot_ibs_credito)),
+            "irpj_debito": _r2(tot_irpj_debito),
+            "csll_debito": _r2(tot_csll_debito),
+            "irpj_csll_total": irpj_csll_total,
+            "lucro_antes_irpj_csll": lucro_antes_irpj_csll,
             "lucro_bruto": lucro_bruto,
             "margem_liquida_perc": margem_liq,
         },
@@ -1070,22 +1348,35 @@ def run_homologation_simulation(
     if not company:
         company = db.query(Company).filter(Company.tenant_id == tenant_id).first()
 
+    comp_defaults = _resolve_company_irpj_csll_params(db, company)
+    incluir_irpj_csll = bool(payload.get("incluir_irpj_csll", True))
+    regime_empresa = str(payload.get("regime_empresa") or comp_defaults["regime_tributario"] or "LUCRO_PRESUMIDO").upper()
+    incluir_adicional_irpj = bool(payload.get("incluir_adicional_irpj", True))
+    bonus_adimplencia_csll = bool(payload.get("bonus_adimplencia_csll", True))
+
+    sim_kw = dict(
+        incluir_irpj_csll=incluir_irpj_csll,
+        regime_empresa=regime_empresa,
+        incluir_adicional_irpj=incluir_adicional_irpj,
+        bonus_adimplencia_csll=bonus_adimplencia_csll,
+    )
+
     sim_ano = _simulate_for_year(
         db, tenant_id, company, cliente, items, ano,
-        usar_margem_alvo=usar_margem_alvo, margem_alvo_perc=margem_alvo_perc
+        usar_margem_alvo=usar_margem_alvo, margem_alvo_perc=margem_alvo_perc, **sim_kw
     )
     sim_2026 = sim_ano if ano == 2026 else _simulate_for_year(
         db, tenant_id, company, cliente, items, 2026,
-        usar_margem_alvo=usar_margem_alvo, margem_alvo_perc=margem_alvo_perc
+        usar_margem_alvo=usar_margem_alvo, margem_alvo_perc=margem_alvo_perc, **sim_kw
     )
 
     cenarios_anos = []
     for yr in (2026, 2027, 2029, 2033):
-        s_yr = sim_ano if yr == ano else (sim_2026 if yr == 2026 else _simulate_for_year(db, tenant_id, company, cliente, items, yr))
+        s_yr = sim_ano if yr == ano else (sim_2026 if yr == 2026 else _simulate_for_year(db, tenant_id, company, cliente, items, yr, **sim_kw))
         cenarios_anos.append({"ano": yr, **s_yr["totais"]})
 
-    cenario_forn_regular = _simulate_for_year(db, tenant_id, company, cliente, items, ano, override_supplier_regime="REGULAR")
-    cenario_forn_simples = _simulate_for_year(db, tenant_id, company, cliente, items, ano, override_supplier_regime="SIMPLES_DAS")
+    cenario_forn_regular = _simulate_for_year(db, tenant_id, company, cliente, items, ano, override_supplier_regime="REGULAR", **sim_kw)
+    cenario_forn_simples = _simulate_for_year(db, tenant_id, company, cliente, items, ano, override_supplier_regime="SIMPLES_DAS", **sim_kw)
 
     reequilibrio = None
     tots = sim_ano["totais"]
@@ -1103,21 +1394,53 @@ def run_homologation_simulation(
 
     emitente_info = {
         "razao_social": company.razao_social if company else "Empresa Emitente",
+        "nome_fantasia": (company.nome_fantasia or company.razao_social) if company else "Empresa Emitente",
         "cnpj": company.cnpj if company else "",
+        "inscricao_estadual": getattr(company, "inscricao_estadual", None) or "ISENTO",
+        "logradouro": getattr(company, "logradouro", None) or "",
+        "numero": getattr(company, "numero", None) or "",
+        "complemento": getattr(company, "complemento", None) or "",
+        "bairro": getattr(company, "bairro", None) or "",
+        "cep": getattr(company, "cep", None) or "",
+        "telefone": getattr(company, "telefone", None) or "",
+        "municipio": (company.city.nome if company and getattr(company, "city", None) else ""),
         "uf": (company.state.sigla if company and company.state else "MT"),
         "municipio_ibge": (
             getattr(company, "municipio_ibge", None)
             or (str(company.city.ibge_id) if company and getattr(company, "city", None) and getattr(company.city, "ibge_id", None) else None)
             or ""
         ),
+        "logo_url": getattr(company, "logo_url", None) or "",
     }
+
+    cliente_enriched = dict(cliente or {})
+    if cliente_enriched.get("cnpj"):
+        from src.modules.customers.models import Customer
+        cnpj_clean = "".join(ch for ch in str(cliente_enriched["cnpj"]) if ch.isdigit())
+        if cnpj_clean:
+            cust_obj = db.query(Customer).filter(Customer.tenant_id == tenant_id, Customer.cnpj == cnpj_clean).first()
+            if cust_obj:
+                cliente_enriched.setdefault("logradouro", getattr(cust_obj, "logradouro", "") or "")
+                cliente_enriched.setdefault("numero", getattr(cust_obj, "numero", "") or "")
+                cliente_enriched.setdefault("bairro", getattr(cust_obj, "bairro", "") or "")
+                cliente_enriched.setdefault("cep", getattr(cust_obj, "cep", "") or "")
+                cliente_enriched.setdefault("telefone", getattr(cust_obj, "telefone", "") or "")
+                cliente_enriched.setdefault("inscricao_estadual", getattr(cust_obj, "inscricao_estadual", "") or "")
+                if not cliente_enriched.get("municipio") and getattr(cust_obj, "city", None):
+                    cliente_enriched["municipio"] = cust_obj.city.nome
 
     return {
         "ano_selecionado": ano,
         "usar_margem_alvo": usar_margem_alvo,
         "margem_alvo_perc": margem_alvo_perc,
+        "parametros_irpj_csll": {
+            "incluir_irpj_csll": incluir_irpj_csll,
+            "regime_empresa": regime_empresa,
+            "incluir_adicional_irpj": incluir_adicional_irpj,
+            "bonus_adimplencia_csll": bonus_adimplencia_csll,
+        },
         "emitente": emitente_info,
-        "cliente": cliente,
+        "cliente": cliente_enriched,
         "oportunidade": payload.get("oportunidade"),
         "espelho_nota": {
             "titulo": "ESPELHO DA NOTA FISCAL — AMBIENTE DE HOMOLOGAÇÃO (SEM VALOR FISCAL)",
@@ -1179,6 +1502,60 @@ def list_scenarios(
             "updated_at": r.updated_at.isoformat() if r.updated_at else None,
         })
     return out
+
+
+def search_services_for_homologation(
+    db: Session,
+    tenant_id: str,
+    q: Optional[str] = None,
+    limit: int = 30,
+) -> List[Dict[str, Any]]:
+    from src.modules.own_services.models import OwnService
+    from src.modules.products.models import Product
+
+    out: List[Dict[str, Any]] = []
+    q_clean = (q or "").strip()
+
+    own_q = db.query(OwnService).filter(OwnService.tenant_id == tenant_id, OwnService.ativo.is_(True))
+    if q_clean:
+        own_q = own_q.filter(OwnService.nome_servico.ilike(f"%{q_clean}%"))
+    for sv in own_q.order_by(OwnService.nome_servico.asc()).limit(limit).all():
+        out.append({
+            "service_id": str(sv.id),
+            "origem": "SERVICO_PROPRIO",
+            "codigo": f"SRV-{sv.codigo_service}" if sv.codigo_service else "SRV",
+            "nome": sv.nome_servico,
+            "nbs_codigo": "1.1502",
+            "custo_unitario": 0.0,
+            "origem_custo_servico": "FOLHA_PROPRIA",
+            "aliq_iss_atual": 5.0,
+        })
+
+    prod_q = db.query(Product).filter(
+        Product.tenant_id == tenant_id,
+        Product.ativo.is_(True),
+        Product.tipo == "SERVICO",
+    )
+    if q_clean:
+        prod_q = prod_q.filter(Product.nome.ilike(f"%{q_clean}%"))
+    for p in prod_q.order_by(Product.nome.asc()).limit(limit).all():
+        custo = _f(
+            getattr(p, "inside_cached_custo", None)
+            or getattr(p, "vlr_referencia_revenda", None)
+            or getattr(p, "custo_medio", None)
+            or 0
+        )
+        out.append({
+            "service_id": str(p.id),
+            "origem": "CATALOGO_SERVICO",
+            "codigo": p.codigo,
+            "nome": p.nome,
+            "nbs_codigo": "1.1502",
+            "custo_unitario": _r2(custo),
+            "origem_custo_servico": "TERCEIRO_REGULAR" if custo > 0 else "FOLHA_PROPRIA",
+            "aliq_iss_atual": 5.0,
+        })
+    return out[:limit]
 
 
 def create_scenario(
@@ -1275,6 +1652,31 @@ def delete_scenario(db: Session, tenant_id: str, scenario_id: UUID) -> bool:
     return True
 
 
+def _num_br(val: float, dec: int = 2) -> str:
+    s = f"{float(val or 0):,.{dec}f}"
+    return s.replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def _fmt_cnpj_br(doc: str) -> str:
+    d = "".join(ch for ch in str(doc or "") if ch.isdigit())
+    if len(d) == 14:
+        return f"{d[:2]}.{d[2:5]}.{d[5:8]}/{d[8:12]}-{d[12:]}"
+    if len(d) == 11:
+        return f"{d[:3]}.{d[3:6]}.{d[6:9]}-{d[9:]}"
+    return doc or "-"
+
+
+def _barcode_svg(chave: str) -> str:
+    bars = []
+    x = 0
+    for idx, ch in enumerate(chave):
+        w = 1.5 if (int(ch) % 2 == 0) else 2.6
+        if idx % 2 == 0:
+            bars.append(f'<rect x="{x:.1f}" y="0" width="{w:.1f}" height="28" fill="#000"/>')
+        x += w + 1.1
+    return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {x:.1f} 28" width="100%" height="28" preserveAspectRatio="none">{"".join(bars)}</svg>'
+
+
 def build_espelho_pdf(sim: Dict[str, Any]) -> bytes:
     import weasyprint
 
@@ -1285,66 +1687,267 @@ def build_espelho_pdf(sim: Dict[str, Any]) -> bytes:
     itens = esp.get("itens") or []
     ano = sim.get("ano_selecionado", 2027)
 
+    chave_raw = f"51{str(ano)[2:]}12{(''.join(c for c in str(emit.get('cnpj') or '') if c.isdigit()) or '00000000000000').ljust(14, '0')[:14]}550010000000011000000017"[:44]
+    chave_fmt = " ".join(chave_raw[i:i + 4] for i in range(0, 44, 4))
+    barcode = _barcode_svg(chave_raw)
+
+    emit_end = ", ".join([x for x in [emit.get("logradouro"), emit.get("numero"), emit.get("complemento")] if x]) or "Endereço da Empresa"
+    emit_bai_cid = " - ".join([x for x in [emit.get("bairro"), f"{emit.get('municipio') or ''}/{emit.get('uf') or ''}".strip("/")] if x])
+    cli_end = ", ".join([x for x in [cli.get("logradouro"), cli.get("numero")] if x]) or "Endereço não informado"
+
+    is_only_servico = bool(itens) and all(it.get("natureza") == "SERVICO" for it in itens)
+    natureza_op = "PRESTAÇÃO DE SERVIÇOS" if is_only_servico else "VENDA DE MERCADORIA ADQUIRIDA OU RECEBIDA DE TERCEIROS"
+    doc_titulo = "DANFSe" if is_only_servico else "DANFE"
+    doc_subtitulo = "Documento Auxiliar da<br/>NOTA FISCAL DE SERVIÇOS ELETRÔNICA" if is_only_servico else "Documento Auxiliar da<br/>NOTA FISCAL ELETRÔNICA"
+
     rows_html = ""
     for it in itens:
-        flags = " • ".join([x for x in ("ST" if it.get("tem_st") else "", "BIT" if it.get("eh_bit") else "") if x])
+        flags = " | ".join([x for x in ("ST" if it.get("tem_st") else "", "BIT" if it.get("eh_bit") else "") if x])
+        desc_extra = f" ({flags})" if flags else ""
         rows_html += f"""
         <tr>
-          <td>{it['ordem']}</td>
-          <td><strong>{it['descricao']}</strong><br/><span class="sub">{it['natureza']} {('• ' + flags) if flags else ''}</span></td>
-          <td class="mono">{it['ncm_nbs']}</td>
-          <td class="mono">{it['cst']} / {it['cclasstrib']} (ICMS {it.get('cst_icms','000')})</td>
-          <td class="num">{it['quantidade']:.2f}</td>
-          <td class="num">{_brl(it['valor_unitario'])}</td>
-          <td class="num">{_brl(it['valor_total'])}</td>
-          <td class="num">{_brl(it['valor_cbs'])}</td>
-          <td class="num">{_brl(it['valor_ibs'])}</td>
-          <td class="num">{_brl(it['valor_icms'] + it['valor_iss'])}</td>
-          <td class="num">{_brl(it.get('valor_icms_st', 0))}</td>
+          <td class="mono">{it.get('codigo_produto', it['ordem'])}</td>
+          <td><strong>{it['descricao']}</strong><span class="sub">{desc_extra}</span></td>
+          <td class="mono tc">{it['ncm_nbs']}</td>
+          <td class="mono tc">{it.get('cst_icms', '000')}</td>
+          <td class="mono tc">{it.get('cfop', '5102')}</td>
+          <td class="tc">{it.get('unidade', 'UN')}</td>
+          <td class="num">{_num_br(it['quantidade'], 3)}</td>
+          <td class="num">{_num_br(it['valor_unitario'], 4)}</td>
+          <td class="num">{_num_br(it['valor_total'], 2)}</td>
+          <td class="num">{_num_br(it.get('bc_icms', 0), 2)}</td>
+          <td class="num">{_num_br(it.get('valor_icms', 0), 2)}</td>
+          <td class="num">{_num_br(it.get('valor_ipi', 0), 2)}</td>
+          <td class="num">{_num_br(it.get('aliq_icms', 0), 2)}</td>
+          <td class="num">{_num_br(it.get('aliq_ipi', 0), 2)}</td>
+          <td class="num bold-col">{_num_br(it.get('valor_cbs', 0), 2)}</td>
+          <td class="num bold-col">{_num_br(it.get('valor_ibs', 0), 2)}</td>
         </tr>
         """
+
+    rec_bruta = float(tots.get("receita_bruta", 0) or 0)
+    custo_bruto = float(tots.get("custo_bruto", 0) or 0)
+    pct_rec = lambda v: _pct((float(v or 0) / rec_bruta * 100.0) if rec_bruta > 0 else 0.0)
+    pct_cmp = lambda v: _pct((float(v or 0) / custo_bruto * 100.0) if custo_bruto > 0 else 0.0)
+    v_nf = float(tots.get("v_nftot", 0) or 0)
 
     html = f"""<!DOCTYPE html>
 <html lang="pt-BR"><head><meta charset="utf-8" />
 <style>
-  @page {{ size: A4 landscape; margin: 12mm; }}
-  body {{ font-family: Arial, Helvetica, sans-serif; font-size: 9.5px; color: #0f172a; }}
-  .banner {{ background: #fef3c7; border: 1.5px dashed #d97706; color: #92400e; text-align: center; padding: 6px; font-weight: 700; margin-bottom: 10px; }}
-  .header {{ display: flex; justify-content: space-between; border-bottom: 2px solid #0f172a; padding-bottom: 8px; margin-bottom: 10px; }}
-  .box-grid {{ display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px; }}
-  .box {{ border: 1px solid #cbd5e1; border-radius: 4px; padding: 8px; }}
-  .box h4 {{ margin: 0 0 4px 0; font-size: 9px; text-transform: uppercase; color: #475569; }}
-  table {{ width: 100%; border-collapse: collapse; margin-bottom: 10px; }}
-  th {{ background: #0f172a; color: #fff; text-align: left; padding: 5px; font-size: 8.5px; }}
-  td {{ border-bottom: 1px solid #e2e8f0; padding: 5px; vertical-align: top; }}
+  @page {{ size: A4 portrait; margin: 7mm; }}
+  * {{ box-sizing: border-box; }}
+  body {{ font-family: Arial, Helvetica, sans-serif; font-size: 7.2px; color: #000; margin: 0; line-height: 1.25; }}
+  .homolog-bar {{ background: #fef3c7; border: 1px dashed #b45309; color: #78350f; text-align: center; padding: 3px; font-weight: 700; font-size: 7.5px; margin-bottom: 4px; }}
+  .danfe-box {{ border: 1px solid #000; margin-bottom: 3px; }}
+  .row {{ display: table; width: 100%; table-layout: fixed; border-collapse: collapse; }}
+  .cell {{ display: table-cell; border: 1px solid #000; padding: 2.5px 4px; vertical-align: top; }}
+  .lbl {{ display: block; font-size: 5.5px; text-transform: uppercase; color: #222; margin-bottom: 1px; }}
+  .val {{ font-size: 7.8px; font-weight: 700; }}
+  .val-num {{ font-size: 8px; font-weight: 700; text-align: right; display: block; }}
+  .sec-title {{ font-size: 6.5px; font-weight: 700; text-transform: uppercase; margin: 4px 0 1px 0; letter-spacing: 0.3px; }}
+  .tc {{ text-align: center; }}
   .num {{ text-align: right; white-space: nowrap; }}
   .mono {{ font-family: monospace; }}
-  .sub {{ font-size: 8px; color: #64748b; }}
-  .totals {{ display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; }}
-  .kpi {{ border: 1px solid #cbd5e1; border-radius: 4px; padding: 6px; background: #f8fafc; }}
-  .kpi span {{ display: block; font-size: 8px; color: #64748b; text-transform: uppercase; }}
-  .kpi strong {{ font-size: 11px; color: #0f172a; }}
+  .sub {{ font-size: 6.2px; color: #444; }}
+  .bold-col {{ font-weight: 700; background: #f8fafc; }}
+  table.prod {{ width: 100%; border-collapse: collapse; border: 1px solid #000; margin-bottom: 3px; }}
+  table.prod th {{ border: 1px solid #000; background: #f1f5f9; font-size: 5.6px; text-transform: uppercase; padding: 2.5px 2px; text-align: center; }}
+  table.prod td {{ border-left: 1px solid #000; border-right: 1px solid #000; border-bottom: 1px dotted #cbd5e1; padding: 2px 2.5px; font-size: 6.5px; vertical-align: top; }}
+  .sintese {{ margin-top: 8px; border: 1.5px solid #0f172a; border-radius: 3px; padding: 6px; background: #f8fafc; page-break-inside: avoid; }}
+  .sintese h3 {{ margin: 0 0 4px 0; font-size: 8.5px; text-transform: uppercase; color: #0f172a; border-bottom: 1px solid #cbd5e1; padding-bottom: 2px; }}
+  .sint-grid {{ display: table; width: 100%; table-layout: fixed; }}
+  .sint-col {{ display: table-cell; width: 50%; vertical-align: top; padding-right: 6px; }}
+  table.stbl {{ width: 100%; border-collapse: collapse; font-size: 7px; }}
+  table.stbl th {{ background: #0f172a; color: #fff; padding: 3px 4px; text-align: left; font-size: 6.5px; }}
+  table.stbl td {{ border-bottom: 1px solid #e2e8f0; padding: 2.5px 4px; }}
+  table.stbl tr.tot td {{ font-weight: 700; background: #e2e8f0; }}
 </style></head><body>
-  <div class="banner">AMBIENTE DE HOMOLOGAÇÃO CONTÁBIL/FISCAL ({ano}) — ESPELHO SIMULADO SEM VALOR FISCAL</div>
-  <div class="header">
-    <div><h2 style="margin:0;">ESPELHO DE NOTA FISCAL (NF-e / NFS-e)</h2><div>Competência Simulada: {esp.get('data_emissao_simulada')} • Série: {esp.get('serie')}</div></div>
-    <div style="text-align:right;"><strong>{emit.get('razao_social')}</strong><div>CNPJ: {emit.get('cnpj')} • UF: {emit.get('uf')}</div></div>
+  <div class="homolog-bar">AMBIENTE DE HOMOLOGAÇÃO CONTÁBIL/FISCAL ({ano}) — ESPELHO DANFE SIMULADO SEM VALOR FISCAL</div>
+
+  <!-- CABEÇALHO DANFE -->
+  <div class="row">
+    <div class="cell" style="width:38%;">
+      <div style="font-size:10px;font-weight:800;margin-bottom:2px;">{emit.get('nome_fantasia') or emit.get('razao_social')}</div>
+      <div style="font-size:7.5px;font-weight:700;">{emit.get('razao_social')}</div>
+      <div style="font-size:6.5px;margin-top:2px;">{emit_end}</div>
+      <div style="font-size:6.5px;">{emit_bai_cid}</div>
+      <div style="font-size:6.5px;">FONE: {emit.get('telefone') or '-'} • CEP: {emit.get('cep') or '-'}</div>
+    </div>
+    <div class="cell tc" style="width:20%;">
+      <div style="font-size:10.5px;font-weight:800;">{doc_titulo}</div>
+      <div style="font-size:6.2px;">{doc_subtitulo}</div>
+      <div style="display:table;width:100%;margin:3px 0;">
+        <div style="display:table-cell;text-align:left;font-size:6.5px;font-weight:700;">1 - SAÍDA<br/>0 - ENTRADA</div>
+        <div style="display:table-cell;border:1px solid #000;width:18px;vertical-align:middle;font-size:9px;font-weight:800;">1</div>
+      </div>
+      <div style="font-size:8px;font-weight:800;">Nº 000.000.001</div>
+      <div style="font-size:7.5px;font-weight:700;">SÉRIE: 001</div>
+      <div style="font-size:7px;">Página: 1/1</div>
+    </div>
+    <div class="cell" style="width:42%;">
+      <div style="margin-bottom:3px;">{barcode}</div>
+      <span class="lbl">Chave de Acesso</span>
+      <div class="mono tc" style="font-size:7.2px;font-weight:700;margin-bottom:3px;">{chave_fmt}</div>
+      <div class="tc" style="font-size:6px;margin-bottom:3px;">Consulta de autenticidade no portal nacional da NF-e<br/>www.nfe.fazenda.gov.br/portal ou no site da Sefaz Autorizadora</div>
+      <span class="lbl">Protocolo de Autorização de Uso</span>
+      <div class="tc val" style="font-size:7.2px;">HOMOLOGAÇÃO {ano} • {esp.get('data_emissao_simulada')}</div>
+    </div>
   </div>
-  <div class="box-grid">
-    <div class="box"><h4>Destinatário / Tomador</h4><strong>{cli.get('razao_social') or 'Cliente'}</strong><div>CNPJ/CPF: {cli.get('cnpj') or 'Não informado'} • Tipo: {cli.get('tipo') or 'PRIVADO'}</div><div>UF Destino: {cli.get('uf') or '-'} • IBGE: {cli.get('municipio_ibge') or '-'}</div></div>
-    <div class="box"><h4>Totais da Operação (LC 214/2025)</h4><div>Valor Produtos/Serviços: <strong>{_brl(tots.get('receita_bruta', 0))}</strong></div><div>Total Tributos Venda: <strong>{_brl(tots.get('tributos_venda_total', 0))}</strong> ({_pct(tots.get('carga_efetiva_perc', 0))})</div><div>Total Documento (vNFTot): <strong>{_brl(tots.get('v_nftot', 0))}</strong></div></div>
+  <div class="row">
+    <div class="cell" style="width:100%;"><span class="lbl">Natureza da Operação</span><span class="val">{natureza_op}</span></div>
   </div>
-  <table>
-    <thead><tr><th>#</th><th>Descrição</th><th>NCM/NBS</th><th>CST / cClassTrib</th><th class="num">Qtd</th><th class="num">V. Unit</th><th class="num">V. Total</th><th class="num">CBS ({ano})</th><th class="num">IBS ({ano})</th><th class="num">ICMS/ISS</th><th class="num">ICMS-ST</th></tr></thead>
+  <div class="row">
+    <div class="cell" style="width:33%;"><span class="lbl">Inscrição Estadual</span><span class="val">{emit.get('inscricao_estadual') or 'ISENTO'}</span></div>
+    <div class="cell" style="width:33%;"><span class="lbl">Insc. Est. do Subst. Tributário</span><span class="val">-</span></div>
+    <div class="cell" style="width:34%;"><span class="lbl">CNPJ</span><span class="val">{_fmt_cnpj_br(emit.get('cnpj'))}</span></div>
+  </div>
+
+  <!-- DESTINATÁRIO / REMETENTE -->
+  <div class="sec-title">Destinatário / Remetente</div>
+  <div class="row">
+    <div class="cell" style="width:60%;"><span class="lbl">Nome / Razão Social</span><span class="val">{cli.get('razao_social') or 'Cliente Homologação'}</span></div>
+    <div class="cell" style="width:24%;"><span class="lbl">CNPJ / CPF</span><span class="val">{_fmt_cnpj_br(cli.get('cnpj'))}</span></div>
+    <div class="cell" style="width:16%;"><span class="lbl">Data de Emissão</span><span class="val tc" style="display:block;">{esp.get('data_emissao_simulada')}</span></div>
+  </div>
+  <div class="row">
+    <div class="cell" style="width:45%;"><span class="lbl">Endereço</span><span class="val">{cli_end}</span></div>
+    <div class="cell" style="width:23%;"><span class="lbl">Bairro / Distrito</span><span class="val">{cli.get('bairro') or '-'}</span></div>
+    <div class="cell" style="width:16%;"><span class="lbl">CEP</span><span class="val">{cli.get('cep') or '-'}</span></div>
+    <div class="cell" style="width:16%;"><span class="lbl">Data de Saída/Entrada</span><span class="val tc" style="display:block;">{esp.get('data_emissao_simulada')}</span></div>
+  </div>
+  <div class="row">
+    <div class="cell" style="width:38%;"><span class="lbl">Município</span><span class="val">{cli.get('municipio') or cli.get('municipio_ibge') or '-'}</span></div>
+    <div class="cell" style="width:20%;"><span class="lbl">Fone / Fax</span><span class="val">{cli.get('telefone') or '-'}</span></div>
+    <div class="cell" style="width:6%;"><span class="lbl">UF</span><span class="val tc" style="display:block;">{cli.get('uf') or '-'}</span></div>
+    <div class="cell" style="width:20%;"><span class="lbl">Inscrição Estadual</span><span class="val">{cli.get('inscricao_estadual') or ('CONTRIBUINTE' if cli.get('contribuinte_icms') else 'ISENTO')}</span></div>
+    <div class="cell" style="width:16%;"><span class="lbl">Hora de Saída/Entrada</span><span class="val tc" style="display:block;">10:00:00</span></div>
+  </div>
+
+  <!-- FATURA -->
+  <div class="sec-title">Fatura</div>
+  <div class="row">
+    <div class="cell" style="width:100%;font-size:7px;"><strong>01</strong> &nbsp; {esp.get('data_emissao_simulada')} &nbsp;&nbsp; <strong>{_brl(v_nf)}</strong> &nbsp;&nbsp;|&nbsp;&nbsp; <span class="sub">Fatura simulada em ambiente de homologação (vNFTot com CBS/IBS por fora).</span></div>
+  </div>
+
+  <!-- CÁLCULO DO IMPOSTO -->
+  <div class="sec-title">Cálculo do Imposto</div>
+  <div class="row">
+    <div class="cell" style="width:20%;"><span class="lbl">Base de Cálculo do ICMS</span><span class="val-num">{_num_br(tots.get('bc_icms_total', 0))}</span></div>
+    <div class="cell" style="width:18%;"><span class="lbl">Valor do ICMS</span><span class="val-num">{_num_br(tots.get('icms_debito', 0))}</span></div>
+    <div class="cell" style="width:21%;"><span class="lbl">Base de Cálculo ICMS Subst.</span><span class="val-num">{_num_br(tots.get('bc_icms_st_total', 0))}</span></div>
+    <div class="cell" style="width:18%;"><span class="lbl">Valor do ICMS Substituição</span><span class="val-num">{_num_br(tots.get('icms_st_saida', 0))}</span></div>
+    <div class="cell" style="width:23%;"><span class="lbl">Valor Total dos Produtos</span><span class="val-num">{_num_br(rec_bruta)}</span></div>
+  </div>
+  <div class="row">
+    <div class="cell" style="width:18%;"><span class="lbl">Valor Aprox. dos Impostos</span><span class="val-num">{_num_br(tots.get('tributos_venda_total', 0))}</span></div>
+    <div class="cell" style="width:12%;"><span class="lbl">Valor do Frete</span><span class="val-num">0,00</span></div>
+    <div class="cell" style="width:12%;"><span class="lbl">Valor do Seguro</span><span class="val-num">0,00</span></div>
+    <div class="cell" style="width:12%;"><span class="lbl">Desconto</span><span class="val-num">0,00</span></div>
+    <div class="cell" style="width:13%;"><span class="lbl">Outras Despesas</span><span class="val-num">0,00</span></div>
+    <div class="cell" style="width:10%;"><span class="lbl">Valor do IPI</span><span class="val-num">{_num_br(tots.get('ipi_saida', 0))}</span></div>
+    <div class="cell" style="width:23%;background:#f8fafc;"><span class="lbl">Valor Total da Nota (vNFTot)</span><span class="val-num" style="font-size:9px;">{_num_br(v_nf)}</span></div>
+  </div>
+  <div class="row">
+    <div class="cell" style="width:25%;background:#f0fdfa;"><span class="lbl">Total CBS ({ano} — Por Fora)</span><span class="val-num">{_num_br(tots.get('cbs_debito', 0))}</span></div>
+    <div class="cell" style="width:25%;background:#f0fdfa;"><span class="lbl">Total IBS Estadual (UF — Por Fora)</span><span class="val-num">{_num_br(tots.get('ibs_uf_debito', 0))}</span></div>
+    <div class="cell" style="width:25%;background:#f0fdfa;"><span class="lbl">Total IBS Municipal (Por Fora)</span><span class="val-num">{_num_br(tots.get('ibs_mun_debito', 0))}</span></div>
+    <div class="cell" style="width:25%;background:#f0fdfa;"><span class="lbl">Total CBS + IBS (vNFTot - Prod.)</span><span class="val-num">{_num_br(float(tots.get('cbs_debito', 0)) + float(tots.get('ibs_debito', 0)))}</span></div>
+  </div>
+
+  <!-- TRANSPORTADOR / VOLUMES -->
+  <div class="sec-title">Transportador / Volumes Transportados</div>
+  <div class="row">
+    <div class="cell" style="width:42%;"><span class="lbl">Razão Social</span><span class="val">-</span></div>
+    <div class="cell" style="width:18%;"><span class="lbl">Frete por Conta</span><span class="val">9 - SEM FRETE</span></div>
+    <div class="cell" style="width:12%;"><span class="lbl">Código ANTT</span><span class="val">-</span></div>
+    <div class="cell" style="width:12%;"><span class="lbl">Placa do Veículo</span><span class="val">-</span></div>
+    <div class="cell" style="width:4%;"><span class="lbl">UF</span><span class="val">-</span></div>
+    <div class="cell" style="width:12%;"><span class="lbl">CNPJ / CPF</span><span class="val">-</span></div>
+  </div>
+
+  <!-- DADOS DO PRODUTO / SERVIÇO -->
+  <div class="sec-title">Dados do Produto / Serviço</div>
+  <table class="prod">
+    <thead>
+      <tr>
+        <th style="width:6%;">Cód. Prod.</th>
+        <th style="width:22%;">Descrição do Produto / Serviço</th>
+        <th style="width:7%;">NCM/SH</th>
+        <th style="width:4%;">CST</th>
+        <th style="width:4.5%;">CFOP</th>
+        <th style="width:4%;">Unid.</th>
+        <th style="width:5.5%;">Quant.</th>
+        <th style="width:7%;">Valor Unit.</th>
+        <th style="width:7.5%;">Valor Total</th>
+        <th style="width:6.5%;">BC ICMS</th>
+        <th style="width:6%;">Valor ICMS</th>
+        <th style="width:5%;">Valor IPI</th>
+        <th style="width:4.5%;">Alíq. ICMS</th>
+        <th style="width:4.5%;">Alíq. IPI</th>
+        <th style="width:5%;">CBS</th>
+        <th style="width:5%;">IBS</th>
+      </tr>
+    </thead>
     <tbody>{rows_html}</tbody>
   </table>
-  <div class="totals">
-    <div class="kpi"><span>CBS Débito</span><strong>{_brl(tots.get('cbs_debito', 0))}</strong></div>
-    <div class="kpi"><span>IBS UF + Mun</span><strong>{_brl(tots.get('ibs_debito', 0))}</strong></div>
-    <div class="kpi"><span>ICMS / ISS</span><strong>{_brl(tots.get('icms_debito', 0) + tots.get('iss_debito', 0))}</strong></div>
-    <div class="kpi"><span>ICMS-ST / IPI</span><strong>{_brl(tots.get('icms_st_saida', 0) + tots.get('ipi_saida', 0))}</strong></div>
-    <div class="kpi"><span>PIS / COFINS</span><strong>{_brl(tots.get('pis_cofins_debito', 0))}</strong></div>
-    <div class="kpi"><span>Valor Total Nota (vNFTot)</span><strong>{_brl(tots.get('v_nftot', 0))}</strong></div>
+
+  <!-- CÁLCULO DO ISSQN -->
+  <div class="sec-title">Cálculo do ISSQN</div>
+  <div class="row">
+    <div class="cell" style="width:28%;"><span class="lbl">Inscrição Municipal</span><span class="val">-</span></div>
+    <div class="cell" style="width:18%;"><span class="lbl">Valor Total dos Serviços</span><span class="val-num">{_brl(sum(it['valor_total'] for it in itens if it.get('natureza') == 'SERVICO'))}</span></div>
+    <div class="cell" style="width:18%;"><span class="lbl">Base de Cálculo do ISSQN</span><span class="val-num">{_brl(sum(it['valor_total'] for it in itens if it.get('natureza') == 'SERVICO'))}</span></div>
+    <div class="cell" style="width:18%;"><span class="lbl">Alíquota ISSQN</span><span class="val-num">{_pct(5.0 if any(it.get('natureza') == 'SERVICO' for it in itens) else 0.0)}</span></div>
+    <div class="cell" style="width:18%;"><span class="lbl">Valor Total do ISSQN</span><span class="val-num">{_brl(tots.get('iss_debito', 0))}</span></div>
+  </div>
+
+  <!-- DADOS ADICIONAIS -->
+  <div class="sec-title">Dados Adicionais</div>
+  <div class="row">
+    <div class="cell" style="width:72%;min-height:28px;">
+      <span class="lbl">Informações Complementares</span>
+      <div style="font-size:6.5px;">
+        SIMULAÇÃO HOMOLOGAÇÃO FISCAL {ano} (LC 214/2025) • CST/cClassTrib: {', '.join(sorted({f"{it['cst']}/{it['cclasstrib']}" for it in itens}))}.<br/>
+        TRIB. APROX. VENDA: {_brl(tots.get('tributos_venda_total', 0))} ({_pct(tots.get('carga_efetiva_perc', 0))} s/ Receita Bruta) • CBS: {_brl(tots.get('cbs_debito', 0))} | IBS: {_brl(tots.get('ibs_debito', 0))} | ICMS/DIFAL/ISS: {_brl(float(tots.get('icms_debito', 0)) + float(tots.get('difal_saida', 0)) + float(tots.get('iss_debito', 0)))}.
+      </div>
+    </div>
+    <div class="cell" style="width:28%;min-height:28px;"><span class="lbl">Reservado ao Fisco</span></div>
+  </div>
+
+  <!-- RELATÓRIO SINTÉTICO DE VALORES E % -->
+  <div class="sintese">
+    <h3>Relatório Sintético de Valores e % de Incidência ({ano})</h3>
+    <div class="sint-grid">
+      <div class="sint-col">
+        <table class="stbl">
+          <thead><tr><th>Entrada / Compra &amp; Créditos</th><th class="num">Valor</th><th class="num">% s/ Compra</th></tr></thead>
+          <tbody>
+            <tr><td>Valor dos Produtos / Aquisição</td><td class="num">{_brl(custo_bruto)}</td><td class="num">100,00%</td></tr>
+            <tr><td>(+) Frete / IPI / ICMS-ST / DIFAL Compra</td><td class="num">{_brl(float(tots.get('total_nota_compra', 0)) - custo_bruto)}</td><td class="num">{pct_cmp(float(tots.get('total_nota_compra', 0)) - custo_bruto)}</td></tr>
+            <tr class="tot"><td>(=) Total Nota de Compra</td><td class="num">{_brl(tots.get('total_nota_compra', 0))}</td><td class="num">{pct_cmp(tots.get('total_nota_compra', 0))}</td></tr>
+            <tr><td>(–) Crédito ICMS / PIS / COFINS</td><td class="num">{_brl(tots.get('creditos_legados', 0))}</td><td class="num">{pct_cmp(tots.get('creditos_legados', 0))}</td></tr>
+            <tr><td>(–) Crédito CBS (Entrada)</td><td class="num">{_brl(tots.get('cbs_credito', 0))}</td><td class="num">{pct_cmp(tots.get('cbs_credito', 0))}</td></tr>
+            <tr><td>(–) Crédito IBS (Entrada)</td><td class="num">{_brl(tots.get('ibs_credito', 0))}</td><td class="num">{pct_cmp(tots.get('ibs_credito', 0))}</td></tr>
+            <tr class="tot"><td>(=) Custo Líquido Real</td><td class="num">{_brl(tots.get('custo_liquido', 0))}</td><td class="num">{pct_cmp(tots.get('custo_liquido', 0))}</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="sint-col" style="padding-right:0;padding-left:6px;">
+        <table class="stbl">
+          <thead><tr><th>Saída / Venda, Tributos &amp; Margem</th><th class="num">Valor</th><th class="num">% s/ Rec. Bruta</th></tr></thead>
+          <tbody>
+            <tr><td>(+) Receita Bruta (Produtos/Serviços)</td><td class="num">{_brl(rec_bruta)}</td><td class="num">100,00%</td></tr>
+            <tr><td>(–) ICMS / DIFAL / ISS / PIS-COFINS (Por Dentro)</td><td class="num">{_brl(tots.get('tributos_por_dentro', 0))}</td><td class="num">{pct_rec(tots.get('tributos_por_dentro', 0))}</td></tr>
+            <tr><td>(=) Receita Líquida</td><td class="num">{_brl(tots.get('receita_liquida', 0))}</td><td class="num">{pct_rec(tots.get('receita_liquida', 0))}</td></tr>
+            <tr><td>(+) CBS Saída (Por Fora)</td><td class="num">{_brl(tots.get('cbs_debito', 0))}</td><td class="num">{pct_rec(tots.get('cbs_debito', 0))}</td></tr>
+            <tr><td>(+) IBS UF + Municipal (Por Fora)</td><td class="num">{_brl(tots.get('ibs_debito', 0))}</td><td class="num">{pct_rec(tots.get('ibs_debito', 0))}</td></tr>
+            <tr><td>(=) Carga Tributária Total Venda</td><td class="num">{_brl(tots.get('tributos_venda_total', 0))}</td><td class="num">{_pct(tots.get('carga_efetiva_perc', 0))}</td></tr>
+            <tr><td>(=) Saldo Líquido a Recolher (Débito − Crédito Entrada)</td><td class="num">{_brl(max(0.0, float(tots.get('tributos_venda_total', 0)) - float(tots.get('creditos_total', 0))))}</td><td class="num">{pct_rec(max(0.0, float(tots.get('tributos_venda_total', 0)) - float(tots.get('creditos_total', 0))))}</td></tr>
+            <tr class="tot"><td>(=) Lucro / Margem &amp; Total NF (vNFTot)</td><td class="num">{_brl(tots.get('lucro_bruto', 0))} / {_brl(v_nf)}</td><td class="num">{_pct(tots.get('margem_liquida_perc', 0))}</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
   </div>
 </body></html>"""
     return weasyprint.HTML(string=html).write_pdf()
@@ -1423,7 +2026,10 @@ def build_drv_pdf(sim: Dict[str, Any]) -> bytes:
       <tr><td>(+) Crédito IBS na Compra</td><td class="num">{_brl(t26.get('ibs_credito', 0))}</td><td class="num">{_brl(tano.get('ibs_credito', 0))}</td></tr>
       <tr><td>(=) Total Créditos Aproveitados na Entrada</td><td class="num">{_brl(t26.get('creditos_total', 0))}</td><td class="num">{_brl(tano.get('creditos_total', 0))}</td></tr>
       <tr class="bold"><td>(=) Custo Líquido Real</td><td class="num">{_brl(t26.get('custo_liquido', 0))}</td><td class="num">{_brl(tano.get('custo_liquido', 0))}</td></tr>
-      <tr class="bold"><td>(=) Lucro Bruto / Margem Líquida</td><td class="num">{_brl(t26.get('lucro_bruto', 0))} ({_pct(t26.get('margem_liquida_perc', 0))})</td><td class="num">{_brl(tano.get('lucro_bruto', 0))} ({_pct(tano.get('margem_liquida_perc', 0))})</td></tr>
+      <tr><td>(=) Lucro Antes IRPJ / CSLL (LAIR)</td><td class="num">{_brl(t26.get('lucro_antes_irpj_csll', t26.get('lucro_bruto', 0)))}</td><td class="num">{_brl(tano.get('lucro_antes_irpj_csll', tano.get('lucro_bruto', 0)))}</td></tr>
+      <tr><td>(–) IRPJ Estimado (c/ Adic. 10%)</td><td class="num">{_brl(t26.get('irpj_debito', 0))}</td><td class="num">{_brl(tano.get('irpj_debito', 0))}</td></tr>
+      <tr><td>(–) CSLL Estimada (c/ Bônus Adimplência 8%)</td><td class="num">{_brl(t26.get('csll_debito', 0))}</td><td class="num">{_brl(tano.get('csll_debito', 0))}</td></tr>
+      <tr class="bold"><td>(=) Lucro Líquido Final / Margem</td><td class="num">{_brl(t26.get('lucro_bruto', 0))} ({_pct(t26.get('margem_liquida_perc', 0))})</td><td class="num">{_brl(tano.get('lucro_bruto', 0))} ({_pct(tano.get('margem_liquida_perc', 0))})</td></tr>
       <tr><td>(+) CBS + IBS Destacados Por Fora (vNFTot = {_brl(tano.get('v_nftot', 0))})</td><td class="num">{_brl(t26.get('cbs_debito', 0) + t26.get('ibs_debito', 0))}</td><td class="num">{_brl(tano.get('cbs_debito', 0) + tano.get('ibs_debito', 0))}</td></tr>
     </tbody>
   </table>

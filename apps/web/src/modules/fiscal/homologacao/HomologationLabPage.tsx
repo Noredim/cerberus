@@ -16,11 +16,14 @@ import {
   Search,
   Trash2,
   TrendingUp,
+  Wrench,
   X,
 } from 'lucide-react';
 import { api } from '../../../services/api';
 
 interface LabItem {
+  codigo?: string;
+  cod_produto_erp?: string | number | null;
   descricao: string;
   natureza: 'PRODUTO' | 'SERVICO' | 'LOCACAO';
   ncm_codigo: string;
@@ -40,6 +43,7 @@ interface LabItem {
   tem_st: boolean;
   mva_percent: number;
   eh_bit: boolean;
+  origem_custo_servico?: string;
 }
 
 const fmtBrl = (v: number) =>
@@ -93,6 +97,81 @@ const getSupplierRegime = (sup: any): string => {
     return sup.forma_apuracao_ibscbs;
   }
   return sup.simples_optante ? 'SIMPLES_DAS' : 'REGULAR';
+};
+
+const calcTargetSaleUnit = (params: {
+  natureza: 'PRODUTO' | 'SERVICO' | 'LOCACAO';
+  custo_unitario: number;
+  ano: number;
+  margemAlvoPerc: number;
+  aliq_iss_atual?: number;
+  aliq_icms_atual?: number;
+  tem_st?: boolean;
+  eh_bit?: boolean;
+  uf_fornecedor?: string;
+  uf_destino?: string;
+  regime_fornecedor?: string;
+  origem_custo_servico?: string;
+  incluirIrpjCsll?: boolean;
+  regimeEmpresa?: 'LUCRO_PRESUMIDO' | 'LUCRO_REAL' | string;
+  incluirAdicionalIrpj?: boolean;
+  bonusAdimplenciaCsll?: boolean;
+}): number => {
+  const custo = Number(params.custo_unitario || 0);
+  if (custo <= 0) return 0;
+  const ano = Number(params.ano || 2027);
+  const fatorIcmsIss = ano <= 2028 ? 1.0 : ano === 2029 ? 0.9 : ano === 2030 ? 0.8 : ano === 2031 ? 0.7 : ano === 2032 ? 0.6 : 0.0;
+  const pisCofins = ano === 2026 ? 0.0925 : 0.0;
+  const cbsRate = ano === 2026 ? 0.009 : ano <= 2028 ? 0.104 : 0.088;
+  const ibsRate =
+    ano === 2026 ? 0.001 : ano <= 2028 ? 0.001 : ano === 2029 ? 0.0177 : ano === 2030 ? 0.0354 : ano === 2031 ? 0.0531 : ano === 2032 ? 0.0708 : 0.177;
+
+  let credRate = 0;
+  if (params.natureza === 'SERVICO') {
+    credRate = params.origem_custo_servico === 'TERCEIRO_REGULAR' ? cbsRate + ibsRate : 0;
+  } else {
+    const reg = params.regime_fornecedor || 'REGULAR';
+    if (reg === 'REGULAR' || reg === 'SIMPLES_OPCAO_REGULAR') {
+      credRate = cbsRate + ibsRate;
+    }
+  }
+  const custoLiq = custo * (1 - credRate);
+
+  let cargaDentro = pisCofins;
+  if (params.natureza === 'SERVICO') {
+    cargaDentro += ((Number(params.aliq_iss_atual) || 5) / 100) * fatorIcmsIss;
+  } else if (params.natureza === 'PRODUTO') {
+    const interna = (params.uf_fornecedor || 'MT') === (params.uf_destino || 'MT');
+    if (!(interna && params.tem_st)) {
+      const bitFator = params.eh_bit ? 0.4117647 : 1.0;
+      const icmsSaida = interna ? Number(params.aliq_icms_atual || 17) : 12;
+      cargaDentro += (icmsSaida / 100) * bitFator * fatorIcmsIss;
+    }
+  }
+
+  const mAlvoFrac = Number(params.margemAlvoPerc || 0) / 100;
+  const incIr = params.incluirIrpjCsll !== false;
+  const regEmp = (params.regimeEmpresa || 'LUCRO_PRESUMIDO').toUpperCase();
+  const adicIrpj = params.incluirAdicionalIrpj !== false;
+  const bonusCsll = params.bonusAdimplenciaCsll !== false;
+
+  let denom: number;
+  if (!incIr || regEmp === 'SIMPLES_NACIONAL') {
+    denom = Math.max(0.05, 1.0 - cargaDentro - mAlvoFrac);
+  } else if (regEmp === 'LUCRO_REAL') {
+    const tIr = (adicIrpj ? 0.25 : 0.15) + (bonusCsll ? 0.08 : 0.09);
+    const mLair = mAlvoFrac / Math.max(0.1, 1.0 - tIr);
+    denom = Math.max(0.05, 1.0 - cargaDentro - mLair);
+  } else {
+    const irBase = adicIrpj ? 0.25 : 0.15;
+    const csBase = bonusCsll ? 0.08 : 0.09;
+    const irCsllFat =
+      params.natureza === 'PRODUTO'
+        ? 0.08 * irBase + 0.12 * csBase
+        : 0.32 * irBase + 0.32 * csBase;
+    denom = Math.max(0.05, 1.0 - cargaDentro - irCsllFat - mAlvoFrac);
+  }
+  return Number((custoLiq / denom).toFixed(2));
 };
 
 const SupplierPicker: React.FC<{
@@ -286,10 +365,32 @@ const HomologationLabPage: React.FC = () => {
   const [showSavedDrawer, setShowSavedDrawer] = useState<boolean>(false);
   const [onlyMine, setOnlyMine] = useState<boolean>(false);
 
+  const [tipoEnsaio, setTipoEnsaio] = useState<'PRODUTO' | 'SERVICO' | 'LOCACAO'>('PRODUTO');
   const [sourceTab, setSourceTab] = useState<'produto' | 'nfe' | 'proposta'>('produto');
   const [prodQuery, setProdQuery] = useState<string>('');
   const [prodResults, setProdResults] = useState<any[]>([]);
   const [prodLoading, setProdLoading] = useState<boolean>(false);
+
+  const [servQuery, setServQuery] = useState<string>('');
+  const [servResults, setServResults] = useState<any[]>([]);
+  const [servLoading, setServLoading] = useState<boolean>(false);
+  const [newService, setNewService] = useState({
+    descricao: '',
+    custo_unitario: 1000,
+    origem_custo_servico: 'FOLHA_PROPRIA',
+    nbs_codigo: '1.0701',
+    aliq_iss_atual: 5,
+    quantidade: 1,
+    valor_unitario_venda: 1500,
+    codigo: '',
+  });
+  const [newLocacao, setNewLocacao] = useState({
+    descricao: '',
+    custo_unitario: 1000,
+    quantidade: 1,
+    valor_unitario_venda: 1500,
+    regime_fornecedor: 'REGULAR',
+  });
 
   const [oportunidades, setOportunidades] = useState<any[]>([]);
   const [selectedOppId, setSelectedOppId] = useState<string>('');
@@ -307,8 +408,12 @@ const HomologationLabPage: React.FC = () => {
   const [customerSearching, setCustomerSearching] = useState<boolean>(false);
   const customerBoxRef = useRef<HTMLDivElement | null>(null);
 
-  const [usarMargemAlvo, setUsarMargemAlvo] = useState<boolean>(false);
+  const [usarMargemAlvo, setUsarMargemAlvo] = useState<boolean>(true);
   const [margemAlvoPerc, setMargemAlvoPerc] = useState<number>(25);
+  const [incluirIrpjCsll, setIncluirIrpjCsll] = useState<boolean>(true);
+  const [regimeEmpresa, setRegimeEmpresa] = useState<'LUCRO_PRESUMIDO' | 'LUCRO_REAL'>('LUCRO_PRESUMIDO');
+  const [incluirAdicionalIrpj, setIncluirAdicionalIrpj] = useState<boolean>(true);
+  const [bonusAdimplenciaCsll, setBonusAdimplenciaCsll] = useState<boolean>(true);
 
   const [cliente, setCliente] = useState({
     razao_social: 'CLIENTE HOMOLOGAÇÃO LTDA',
@@ -355,6 +460,124 @@ const HomologationLabPage: React.FC = () => {
     }
   };
 
+  const searchServicos = async (q = servQuery) => {
+    try {
+      setServLoading(true);
+      const res = await api.get('/fiscal/homologacao/servicos', {
+        params: { q: q.trim() || undefined, limit: 25 },
+      });
+      setServResults(res.data || []);
+    } catch (err) {
+      console.error('Erro ao buscar serviços:', err);
+    } finally {
+      setServLoading(false);
+    }
+  };
+
+  const handleAddServiceItem = () => {
+    const desc = newService.descricao.trim();
+    if (!desc) {
+      setError('Informe o nome/descrição do serviço antes de adicionar ao ensaio.');
+      return;
+    }
+    setError(null);
+    const origem = newService.origem_custo_servico || 'FOLHA_PROPRIA';
+    const reg = origem === 'TERCEIRO_SIMPLES' ? 'SIMPLES_DAS' : 'REGULAR';
+    const custo = Number(newService.custo_unitario) || 0;
+    const autoVenda = calcTargetSaleUnit({
+      natureza: 'SERVICO',
+      custo_unitario: custo,
+      ano,
+      margemAlvoPerc,
+      aliq_iss_atual: Number(newService.aliq_iss_atual) || 5,
+      origem_custo_servico: origem,
+      incluirIrpjCsll,
+      regimeEmpresa,
+      incluirAdicionalIrpj,
+      bonusAdimplenciaCsll,
+    });
+    const venda = usarMargemAlvo ? autoVenda : Number(newService.valor_unitario_venda) || autoVenda;
+    setItems((prev) => [
+      ...prev,
+      {
+        codigo: newService.codigo || undefined,
+        descricao: desc,
+        natureza: 'SERVICO',
+        ncm_codigo: '',
+        nbs_codigo: newService.nbs_codigo || '1.0701',
+        quantidade: Number(newService.quantidade) || 1,
+        valor_unitario_venda: venda,
+        custo_unitario: custo,
+        supplier_id: '',
+        fornecedor_nome:
+          origem === 'FOLHA_PROPRIA'
+            ? 'Mão de Obra Própria (CLT)'
+            : origem === 'TERCEIRO_SIMPLES'
+            ? 'Prestador Terceiro (Simples)'
+            : 'Prestador Terceiro (Regular)',
+        uf_fornecedor: cliente.uf || 'MT',
+        regime_fornecedor: reg,
+        frete_entrada_perc: 0,
+        aliq_ipi_perc: 0,
+        aliq_icms_entrada_perc: 0,
+        aliq_icms_atual: 0,
+        aliq_iss_atual: Number(newService.aliq_iss_atual) || 5,
+        tem_st: false,
+        mva_percent: 0,
+        eh_bit: false,
+        origem_custo_servico: origem,
+      },
+    ]);
+    setNewService((prev) => ({ ...prev, descricao: '', codigo: '' }));
+  };
+
+  const handleAddLocacaoItem = () => {
+    const desc = newLocacao.descricao.trim();
+    if (!desc) {
+      setError('Informe a descrição do equipamento ou contrato de locação/comodato.');
+      return;
+    }
+    setError(null);
+    const custo = Number(newLocacao.custo_unitario) || 0;
+    const reg = newLocacao.regime_fornecedor || 'REGULAR';
+    const autoVenda = calcTargetSaleUnit({
+      natureza: 'LOCACAO',
+      custo_unitario: custo,
+      ano,
+      margemAlvoPerc,
+      regime_fornecedor: reg,
+      incluirIrpjCsll,
+      regimeEmpresa,
+      incluirAdicionalIrpj,
+      bonusAdimplenciaCsll,
+    });
+    const venda = usarMargemAlvo ? autoVenda : Number(newLocacao.valor_unitario_venda) || autoVenda;
+    setItems((prev) => [
+      ...prev,
+      {
+        descricao: desc,
+        natureza: 'LOCACAO',
+        ncm_codigo: '85176299',
+        nbs_codigo: '',
+        quantidade: Number(newLocacao.quantidade) || 1,
+        valor_unitario_venda: venda,
+        custo_unitario: custo,
+        supplier_id: '',
+        uf_fornecedor: 'SP',
+        regime_fornecedor: reg,
+        frete_entrada_perc: 0,
+        aliq_ipi_perc: 0,
+        aliq_icms_entrada_perc: 7,
+        aliq_icms_atual: 0,
+        aliq_iss_atual: 0,
+        tem_st: false,
+        mva_percent: 0,
+        eh_bit: false,
+      },
+    ]);
+    setNewLocacao((prev) => ({ ...prev, descricao: '' }));
+  };
+
   useEffect(() => {
     const loadRefs = async () => {
       try {
@@ -374,6 +597,7 @@ const HomologationLabPage: React.FC = () => {
     };
     loadRefs();
     searchProdutos('');
+    searchServicos('');
   }, []);
 
   useEffect(() => {
@@ -426,9 +650,12 @@ const HomologationLabPage: React.FC = () => {
   });
 
   const handleAddCatalogProduct = (p: any) => {
+    const isLocacao = tipoEnsaio === 'LOCACAO';
     const newItem: LabItem = {
+      codigo: p.codigo || '',
+      cod_produto_erp: p.cod_produto_erp ?? null,
       descricao: p.nome,
-      natureza: 'PRODUTO',
+      natureza: isLocacao ? 'LOCACAO' : 'PRODUTO',
       ncm_codigo: p.ncm_codigo || '',
       nbs_codigo: '',
       quantidade: 1,
@@ -441,14 +668,18 @@ const HomologationLabPage: React.FC = () => {
       frete_entrada_perc: 0,
       aliq_ipi_perc: Number(p.aliq_ipi_perc || 0),
       aliq_icms_entrada_perc: 7,
-      aliq_icms_atual: 17,
+      aliq_icms_atual: isLocacao ? 0 : 17,
       aliq_iss_atual: 0,
       tem_st: Boolean(p.tem_st),
       mva_percent: Number(p.mva_percent || 0),
       eh_bit: Boolean(p.eh_bit),
     };
     setItems((prev) => [...prev, newItem]);
-    setMsgOk(`Produto "${p.nome}" adicionado com perfil tributário automático (${p.tem_st ? 'ST' : 'Normal'}${p.eh_bit ? ' + BIT' : ''}).`);
+    setMsgOk(
+      `${isLocacao ? 'Locação/Comodato' : 'Produto'} "${p.nome}" adicionado com perfil tributário automático (${
+        p.tem_st ? 'ST' : 'Normal'
+      }${p.eh_bit ? ' + BIT' : ''}).`
+    );
   };
 
   const handleImportOpportunity = async () => {
@@ -568,6 +799,10 @@ const HomologationLabPage: React.FC = () => {
     ano,
     usar_margem_alvo: usarMargemAlvo,
     margem_alvo_perc: usarMargemAlvo ? margemAlvoPerc : null,
+    incluir_irpj_csll: incluirIrpjCsll,
+    regime_empresa: regimeEmpresa,
+    incluir_adicional_irpj: incluirAdicionalIrpj,
+    bonus_adimplencia_csll: bonusAdimplenciaCsll,
     oportunidade: oportunidades.find((o) => o.id === selectedOppId) || null,
     cliente,
     itens: items,
@@ -829,34 +1064,345 @@ const HomologationLabPage: React.FC = () => {
         </div>
       )}
 
-      {/* Passo 1: Origem dos Itens (3 Abas Limpas) */}
+      {/* Passo 1: Tipo de Ensaio e Origem dos Itens */}
       <div className="bg-surface border border-border-subtle rounded-xl p-4 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle pb-3">
-          <div className="flex flex-wrap gap-2">
-            {[
-              { id: 'produto', label: '1. Catálogo de Produtos (ST/BIT Automático)', icon: Package },
-              { id: 'nfe', label: '2. Importar Nota Fiscal (NF-e)', icon: Receipt },
-              { id: 'proposta', label: '3. Importar Proposta / Oportunidade', icon: Search },
-            ].map((t) => {
-              const Icon = t.icon;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => setSourceTab(t.id as any)}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer ${
-                    sourceTab === t.id ? 'bg-slate-800 text-white' : 'bg-bg-deep text-text-primary hover:bg-bg-deep/70'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                  {t.label}
-                </button>
-              );
-            })}
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] font-bold uppercase text-text-muted">Tipo de Ensaio:</span>
+            <div className="inline-flex rounded-lg border border-border-subtle bg-bg-deep p-0.5">
+              <button
+                type="button"
+                onClick={() => setTipoEnsaio('PRODUTO')}
+                className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer transition-colors ${
+                  tipoEnsaio === 'PRODUTO' ? 'bg-teal-600 text-white shadow-sm' : 'text-text-primary hover:bg-surface'
+                }`}
+              >
+                <Package className="w-3.5 h-3.5" />
+                Produtos (NF-e)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTipoEnsaio('SERVICO');
+                  if (servResults.length === 0) searchServicos('');
+                }}
+                className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer transition-colors ${
+                  tipoEnsaio === 'SERVICO' ? 'bg-teal-600 text-white shadow-sm' : 'text-text-primary hover:bg-surface'
+                }`}
+              >
+                <Wrench className="w-3.5 h-3.5" />
+                Serviços (NFS-e)
+              </button>
+              <button
+                type="button"
+                onClick={() => setTipoEnsaio('LOCACAO')}
+                className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer transition-colors ${
+                  tipoEnsaio === 'LOCACAO' ? 'bg-teal-600 text-white shadow-sm' : 'text-text-primary hover:bg-surface'
+                }`}
+              >
+                <Receipt className="w-3.5 h-3.5" />
+                Locação / Comodato
+              </button>
+            </div>
           </div>
+
+          {(tipoEnsaio === 'PRODUTO' || tipoEnsaio === 'LOCACAO') && (
+            <div className="flex flex-wrap gap-2">
+              {[
+                { id: 'produto', label: '1. Catálogo de Produtos (ST/BIT Automático)', icon: Package },
+                { id: 'nfe', label: '2. Importar Nota Fiscal (NF-e)', icon: Receipt },
+                { id: 'proposta', label: '3. Importar Proposta / Oportunidade', icon: Search },
+              ].map((t) => {
+                const Icon = t.icon;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setSourceTab(t.id as any)}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer ${
+                      sourceTab === t.id ? 'bg-slate-800 text-white' : 'bg-bg-deep text-text-primary hover:bg-bg-deep/70'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    {t.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
-        {sourceTab === 'produto' && (
+        {tipoEnsaio === 'SERVICO' && (
+          <div className="space-y-4">
+            {/* Lançamento Direto de Serviço */}
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end bg-bg-deep/40 border border-border-subtle rounded-lg p-3 text-xs">
+              <div className="md:col-span-4">
+                <label className="block text-[10px] font-bold uppercase text-text-muted mb-1">Nome do Serviço *</label>
+                <input
+                  type="text"
+                  value={newService.descricao}
+                  onChange={(e) => setNewService((p) => ({ ...p, descricao: e.target.value }))}
+                  placeholder="Ex: Instalação de Sistema CFTV / Manutenção Preventiva"
+                  className="w-full bg-surface border border-border-subtle rounded-md px-3 py-2 text-xs text-text-primary"
+                />
+              </div>
+              <div className="md:col-span-3">
+                <label className="block text-[10px] font-bold uppercase text-text-muted mb-1">Origem do Custo</label>
+                <select
+                  value={newService.origem_custo_servico}
+                  onChange={(e) => setNewService((p) => ({ ...p, origem_custo_servico: e.target.value }))}
+                  className="w-full bg-surface border border-border-subtle rounded-md px-2.5 py-2 text-xs text-text-primary"
+                >
+                  <option value="FOLHA_PROPRIA">Mão de Obra Própria (CLT — Sem Crédito)</option>
+                  <option value="TERCEIRO_REGULAR">Terceiro Regime Regular (Créd. CBS/IBS)</option>
+                  <option value="TERCEIRO_SIMPLES">Terceiro Simples Nacional (DAS)</option>
+                </select>
+              </div>
+              <div className="md:col-span-1">
+                <label className="block text-[10px] font-bold uppercase text-text-muted mb-1">NBS</label>
+                <input
+                  type="text"
+                  value={newService.nbs_codigo}
+                  onChange={(e) => setNewService((p) => ({ ...p, nbs_codigo: e.target.value }))}
+                  placeholder="1.0701"
+                  className="w-full bg-surface border border-border-subtle rounded-md px-2 py-2 text-xs font-mono text-text-primary"
+                />
+              </div>
+              <div className="md:col-span-1">
+                <label className="block text-[10px] font-bold uppercase text-text-muted mb-1 text-right">ISS (%)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={5}
+                  step="0.01"
+                  value={newService.aliq_iss_atual}
+                  onChange={(e) => setNewService((p) => ({ ...p, aliq_iss_atual: Number(e.target.value) || 0 }))}
+                  className="w-full bg-surface border border-border-subtle rounded-md px-2 py-2 text-xs text-right text-text-primary"
+                />
+              </div>
+              <div className="md:col-span-1">
+                <label className="block text-[10px] font-bold uppercase text-text-muted mb-1 text-right">Custo (R$)</label>
+                <input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  value={newService.custo_unitario}
+                  onChange={(e) => setNewService((p) => ({ ...p, custo_unitario: Number(e.target.value) || 0 }))}
+                  className="w-full bg-surface border border-border-subtle rounded-md px-2 py-2 text-xs text-right text-text-primary"
+                />
+              </div>
+              <div className="md:col-span-1">
+                <label className="block text-[10px] font-bold uppercase text-text-muted mb-1 text-right">
+                  {usarMargemAlvo ? 'Venda (Auto)' : 'Venda (R$)'}
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  disabled={usarMargemAlvo}
+                  value={
+                    usarMargemAlvo
+                      ? calcTargetSaleUnit({
+                          natureza: 'SERVICO',
+                          custo_unitario: newService.custo_unitario,
+                          ano,
+                          margemAlvoPerc,
+                          aliq_iss_atual: newService.aliq_iss_atual,
+                          origem_custo_servico: newService.origem_custo_servico,
+                          incluirIrpjCsll,
+                          regimeEmpresa,
+                          incluirAdicionalIrpj,
+                          bonusAdimplenciaCsll,
+                        })
+                      : newService.valor_unitario_venda
+                  }
+                  onChange={(e) => setNewService((p) => ({ ...p, valor_unitario_venda: Number(e.target.value) || 0 }))}
+                  className={`w-full bg-surface border border-border-subtle rounded-md px-2 py-2 text-xs text-right ${
+                    usarMargemAlvo ? 'font-bold text-teal-700 dark:text-teal-300 bg-teal-500/10' : 'text-text-primary'
+                  }`}
+                />
+              </div>
+              <div className="md:col-span-1">
+                <label className="block text-[10px] font-bold uppercase text-text-muted mb-1 text-right">Qtd</label>
+                <input
+                  type="number"
+                  min={0.01}
+                  step="any"
+                  value={newService.quantidade}
+                  onChange={(e) => setNewService((p) => ({ ...p, quantidade: Number(e.target.value) || 1 }))}
+                  className="w-full bg-surface border border-border-subtle rounded-md px-2 py-2 text-xs text-right text-text-primary"
+                />
+              </div>
+              <div className="md:col-span-12 flex justify-end">
+                <button
+                  type="button"
+                  onClick={handleAddServiceItem}
+                  className="flex items-center gap-1.5 px-4 py-2 rounded-md bg-teal-600 text-white text-xs font-semibold hover:bg-teal-700 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Adicionar Serviço ao Ensaio
+                </button>
+              </div>
+            </div>
+
+            {/* Busca opcional de Serviços Cadastrados */}
+            <div className="space-y-2">
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={servQuery}
+                  onChange={(e) => setServQuery(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && searchServicos(servQuery)}
+                  placeholder="Opcional: buscar serviço cadastrado no Cerberus para preencher..."
+                  className="flex-1 min-w-0 bg-bg-deep border border-border-subtle rounded-md px-3 py-1.5 text-xs text-text-primary"
+                />
+                <button
+                  type="button"
+                  onClick={() => searchServicos(servQuery)}
+                  disabled={servLoading}
+                  className="px-3 py-1.5 rounded-md border border-border-subtle bg-surface text-text-primary text-xs font-semibold hover:bg-bg-deep cursor-pointer shrink-0"
+                >
+                  {servLoading ? 'Buscando...' : 'Buscar Cadastrados'}
+                </button>
+              </div>
+              {servResults.length > 0 && (
+                <div className="overflow-x-auto max-h-36 border border-border-subtle rounded-lg">
+                  <table className="w-full text-xs text-left border-collapse">
+                    <thead>
+                      <tr className="bg-bg-deep text-text-muted uppercase">
+                        <th className="p-2">Código / Serviço</th>
+                        <th className="p-2">NBS</th>
+                        <th className="p-2 text-right">Custo Ref.</th>
+                        <th className="p-2 text-right">Ação</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border-subtle">
+                      {servResults.map((sv) => (
+                        <tr key={sv.service_id} className="hover:bg-bg-deep/40">
+                          <td className="p-2">
+                            {sv.codigo && <span className="font-mono text-text-muted mr-1.5">{sv.codigo}</span>}
+                            <span className="font-medium text-text-primary">{sv.nome}</span>
+                          </td>
+                          <td className="p-2 font-mono">{sv.nbs_codigo || '1.0701'}</td>
+                          <td className="p-2 text-right">{fmtBrl(sv.custo_unitario || 0)}</td>
+                          <td className="p-2 text-right">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setNewService((p) => ({
+                                  ...p,
+                                  codigo: sv.codigo || '',
+                                  descricao: sv.nome || '',
+                                  nbs_codigo: sv.nbs_codigo || '1.0701',
+                                  custo_unitario: Number(sv.custo_unitario) || p.custo_unitario,
+                                  aliq_iss_atual: Number(sv.aliq_iss_atual) || 5,
+                                }))
+                              }
+                              className="px-2.5 py-1 rounded bg-slate-800 text-white font-semibold hover:bg-slate-700 cursor-pointer"
+                            >
+                              Usar no Formulário
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {tipoEnsaio === 'LOCACAO' && (
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end bg-bg-deep/40 border border-border-subtle rounded-lg p-3 text-xs">
+            <div className="md:col-span-4">
+              <label className="block text-[10px] font-bold uppercase text-text-muted mb-1">Descrição da Locação / Comodato *</label>
+              <input
+                type="text"
+                value={newLocacao.descricao}
+                onChange={(e) => setNewLocacao((p) => ({ ...p, descricao: e.target.value }))}
+                placeholder="Ex: Locação Mensal Kit Câmeras / Comodato"
+                className="w-full bg-surface border border-border-subtle rounded-md px-3 py-2 text-xs text-text-primary"
+              />
+            </div>
+            <div className="md:col-span-3">
+              <label className="block text-[10px] font-bold uppercase text-text-muted mb-1">Regime Fornecedor (Aquisição)</label>
+              <select
+                value={newLocacao.regime_fornecedor}
+                onChange={(e) => setNewLocacao((p) => ({ ...p, regime_fornecedor: e.target.value }))}
+                className="w-full bg-surface border border-border-subtle rounded-md px-2.5 py-2 text-xs text-text-primary"
+              >
+                <option value="REGULAR">Regular (Créd. Integral)</option>
+                <option value="SIMPLES_DAS">Simples DAS</option>
+                <option value="SIMPLES_OPCAO_REGULAR">Simples c/ Opção Regular</option>
+              </select>
+            </div>
+            <div className="md:col-span-2">
+              <label className="block text-[10px] font-bold uppercase text-text-muted mb-1 text-right">Custo (R$)</label>
+              <input
+                type="number"
+                min={0}
+                step="0.01"
+                value={newLocacao.custo_unitario}
+                onChange={(e) => setNewLocacao((p) => ({ ...p, custo_unitario: Number(e.target.value) || 0 }))}
+                className="w-full bg-surface border border-border-subtle rounded-md px-2 py-2 text-xs text-right text-text-primary"
+              />
+            </div>
+            <div className="md:col-span-2">
+              <label className="block text-[10px] font-bold uppercase text-text-muted mb-1 text-right">
+                {usarMargemAlvo ? 'Locação (Auto)' : 'Locação (R$)'}
+              </label>
+              <input
+                type="number"
+                min={0}
+                step="0.01"
+                disabled={usarMargemAlvo}
+                value={
+                  usarMargemAlvo
+                    ? calcTargetSaleUnit({
+                        natureza: 'LOCACAO',
+                        custo_unitario: newLocacao.custo_unitario,
+                        ano,
+                        margemAlvoPerc,
+                        regime_fornecedor: newLocacao.regime_fornecedor,
+                        incluirIrpjCsll,
+                        regimeEmpresa,
+                        incluirAdicionalIrpj,
+                        bonusAdimplenciaCsll,
+                      })
+                    : newLocacao.valor_unitario_venda
+                }
+                onChange={(e) => setNewLocacao((p) => ({ ...p, valor_unitario_venda: Number(e.target.value) || 0 }))}
+                className={`w-full bg-surface border border-border-subtle rounded-md px-2 py-2 text-xs text-right ${
+                  usarMargemAlvo ? 'font-bold text-teal-700 dark:text-teal-300 bg-teal-500/10' : 'text-text-primary'
+                }`}
+              />
+            </div>
+            <div className="md:col-span-1">
+              <label className="block text-[10px] font-bold uppercase text-text-muted mb-1 text-right">Qtd</label>
+              <input
+                type="number"
+                min={0.01}
+                step="any"
+                value={newLocacao.quantidade}
+                onChange={(e) => setNewLocacao((p) => ({ ...p, quantidade: Number(e.target.value) || 1 }))}
+                className="w-full bg-surface border border-border-subtle rounded-md px-2 py-2 text-xs text-right text-text-primary"
+              />
+            </div>
+            <div className="md:col-span-12 flex justify-end">
+              <button
+                type="button"
+                onClick={handleAddLocacaoItem}
+                className="flex items-center gap-1.5 px-4 py-2 rounded-md bg-teal-600 text-white text-xs font-semibold hover:bg-teal-700 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Adicionar Locação / Comodato ao Ensaio
+              </button>
+            </div>
+          </div>
+        )}
+
+        {(tipoEnsaio === 'PRODUTO' || tipoEnsaio === 'LOCACAO') && sourceTab === 'produto' && (
           <div className="space-y-3">
             <div className="flex flex-col sm:flex-row gap-2">
               <input
@@ -893,6 +1439,11 @@ const HomologationLabPage: React.FC = () => {
                     <tr key={p.product_id} className="hover:bg-bg-deep/40">
                       <td className="p-2">
                         <span className="font-mono text-text-muted mr-1.5">{p.codigo}</span>
+                        {p.cod_produto_erp && (
+                          <span className="font-mono text-[10px] font-bold text-cyan-700 dark:text-cyan-300 bg-cyan-500/10 border border-cyan-500/20 px-1.5 py-0.5 rounded mr-1.5">
+                            ERP #{p.cod_produto_erp}
+                          </span>
+                        )}
                         <span className="font-medium text-text-primary">{p.nome}</span>
                       </td>
                       <td className="p-2 font-mono">{p.ncm_codigo || '—'}</td>
@@ -929,7 +1480,7 @@ const HomologationLabPage: React.FC = () => {
           </div>
         )}
 
-        {sourceTab === 'nfe' && (
+        {(tipoEnsaio === 'PRODUTO' || tipoEnsaio === 'LOCACAO') && sourceTab === 'nfe' && (
           <div className="space-y-3">
             <div className="flex flex-col sm:flex-row gap-2">
               <select
@@ -995,7 +1546,7 @@ const HomologationLabPage: React.FC = () => {
           </div>
         )}
 
-        {sourceTab === 'proposta' && (
+        {(tipoEnsaio === 'PRODUTO' || tipoEnsaio === 'LOCACAO') && sourceTab === 'proposta' && (
           <div className="flex flex-col sm:flex-row gap-2">
             <select
               value={selectedOppId}
@@ -1037,6 +1588,35 @@ const HomologationLabPage: React.FC = () => {
                 <label className="block font-semibold text-text-muted mb-1">% Lucro Líquido Alvo</label>
                 <input type="number" step="0.5" disabled={!usarMargemAlvo} value={margemAlvoPerc} onChange={(e) => setMargemAlvoPerc(Number(e.target.value) || 0)} className="w-full bg-bg-deep border border-border-subtle rounded-md px-3 py-2 text-right font-semibold disabled:opacity-40" />
               </div>
+            </div>
+            <div className="pt-1 border-t border-border-subtle/70 space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="flex items-center gap-1.5 cursor-pointer font-semibold text-[11px]">
+                  <input type="checkbox" checked={incluirIrpjCsll} onChange={(e) => setIncluirIrpjCsll(e.target.checked)} />
+                  Incluir IRPJ / CSLL no Preço &amp; DRV
+                </label>
+                <select
+                  disabled={!incluirIrpjCsll}
+                  value={regimeEmpresa}
+                  onChange={(e) => setRegimeEmpresa(e.target.value as 'LUCRO_PRESUMIDO' | 'LUCRO_REAL')}
+                  className="bg-bg-deep border border-border-subtle rounded px-2 py-1 text-[11px] font-semibold disabled:opacity-40"
+                >
+                  <option value="LUCRO_PRESUMIDO">Lucro Presumido</option>
+                  <option value="LUCRO_REAL">Lucro Real</option>
+                </select>
+              </div>
+              {incluirIrpjCsll && (
+                <div className="flex flex-wrap gap-3 text-[11px] text-text-muted">
+                  <label className="flex items-center gap-1 cursor-pointer">
+                    <input type="checkbox" checked={incluirAdicionalIrpj} onChange={(e) => setIncluirAdicionalIrpj(e.target.checked)} />
+                    Adicional 10% IRPJ (25%)
+                  </label>
+                  <label className="flex items-center gap-1 cursor-pointer">
+                    <input type="checkbox" checked={bonusAdimplenciaCsll} onChange={(e) => setBonusAdimplenciaCsll(e.target.checked)} />
+                    Bônus CSLL (8% — Lei 10.637)
+                  </label>
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -1257,7 +1837,7 @@ const HomologationLabPage: React.FC = () => {
 
         {items.length === 0 ? (
           <div className="border border-dashed border-border-subtle rounded-lg p-8 text-center text-xs text-text-muted">
-            Selecione um produto acima no <strong>Catálogo de Produtos</strong>, importe uma <strong>NF-e</strong> ou carregue uma <strong>Proposta</strong> para iniciar o ensaio.
+            Selecione um item acima no <strong>Catálogo de Produtos</strong>, lance um <strong>Serviço (NFS-e)</strong>, importe uma <strong>NF-e</strong> ou carregue uma <strong>Proposta</strong> para iniciar o ensaio.
           </div>
         ) : (
           <div className="space-y-3">
@@ -1307,7 +1887,38 @@ const HomologationLabPage: React.FC = () => {
                         <label className="block text-[10px] font-bold uppercase text-text-muted mb-1 text-right">
                           {usarMargemAlvo ? 'Venda (Auto)' : 'Venda Unit.'}
                         </label>
-                        <input type="number" min={0} step="0.01" disabled={usarMargemAlvo} value={it.valor_unitario_venda} onChange={(e) => updateItem(idx, { valor_unitario_venda: Number(e.target.value) || 0 })} className="w-full bg-surface border border-border-subtle rounded px-2 py-1.5 text-right disabled:opacity-40" />
+                        <input
+                          type="number"
+                          min={0}
+                          step="0.01"
+                          disabled={usarMargemAlvo}
+                          value={
+                            usarMargemAlvo
+                              ? calcTargetSaleUnit({
+                                  natureza: it.natureza,
+                                  custo_unitario: it.custo_unitario,
+                                  ano,
+                                  margemAlvoPerc,
+                                  aliq_iss_atual: it.aliq_iss_atual,
+                                  aliq_icms_atual: it.aliq_icms_atual,
+                                  tem_st: it.tem_st,
+                                  eh_bit: it.eh_bit,
+                                  uf_fornecedor: it.uf_fornecedor,
+                                  uf_destino: cliente.uf,
+                                  regime_fornecedor: it.regime_fornecedor,
+                                  origem_custo_servico: it.origem_custo_servico,
+                                  incluirIrpjCsll,
+                                  regimeEmpresa,
+                                  incluirAdicionalIrpj,
+                                  bonusAdimplenciaCsll,
+                                })
+                              : it.valor_unitario_venda
+                          }
+                          onChange={(e) => updateItem(idx, { valor_unitario_venda: Number(e.target.value) || 0 })}
+                          className={`w-full bg-surface border border-border-subtle rounded px-2 py-1.5 text-right ${
+                            usarMargemAlvo ? 'font-bold text-teal-700 dark:text-teal-300 bg-teal-500/10' : ''
+                          }`}
+                        />
                       </div>
                       <button type="button" onClick={() => setItems((prev) => prev.filter((_, i) => i !== idx))} className="p-2 text-rose-600 hover:bg-rose-500/10 rounded cursor-pointer" title="Remover item">
                         <Trash2 className="w-4 h-4" />
@@ -1318,46 +1929,104 @@ const HomologationLabPage: React.FC = () => {
                   {/* Linha de Perfil Automático + Fornecedor */}
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-border-subtle/60">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-[10px] font-bold uppercase text-text-muted">Perfil Fiscal:</span>
-                      {it.tem_st ? (
-                        <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-700 font-semibold text-[11px]">
-                          ST Ativo (MVA {it.mva_percent}%)
+                      {it.codigo && (
+                        <span className="px-2 py-0.5 rounded bg-bg-deep border border-border-subtle font-mono text-[11px] font-semibold text-text-primary" title="Código no Cerberus">
+                          Cerberus: {it.codigo}
                         </span>
+                      )}
+                      {it.cod_produto_erp && (
+                        <span className="px-2 py-0.5 rounded bg-cyan-500/10 border border-cyan-500/25 font-mono text-[11px] font-bold text-cyan-700 dark:text-cyan-300" title="Código no Inside ERP">
+                          ERP #{it.cod_produto_erp}
+                        </span>
+                      )}
+                      <span className="text-[10px] font-bold uppercase text-text-muted">Perfil Fiscal:</span>
+                      {it.natureza === 'SERVICO' ? (
+                        <>
+                          <span className="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 font-semibold text-[11px]">
+                            Serviço (NFS-e) • ISS {fmtPct(it.aliq_iss_atual || 5)}
+                          </span>
+                          <span className="px-2 py-0.5 rounded bg-slate-500/10 text-text-primary text-[11px]">
+                            {it.origem_custo_servico === 'TERCEIRO_REGULAR'
+                              ? 'Terceiro Regular (Créd. CBS/IBS)'
+                              : it.origem_custo_servico === 'TERCEIRO_SIMPLES'
+                              ? 'Terceiro Simples (DAS)'
+                              : 'Mão de Obra Própria (CLT — Sem Crédito)'}
+                          </span>
+                        </>
                       ) : (
-                        <span className="px-2 py-0.5 rounded bg-slate-500/10 text-text-muted text-[11px]">Sem ST</span>
-                      )}
-                      {it.eh_bit && (
-                        <span className="px-2 py-0.5 rounded bg-sky-500/15 text-sky-700 font-semibold text-[11px]">BIT (Redução de Base)</span>
-                      )}
-                      {it.aliq_ipi_perc > 0 && (
-                        <span className="px-2 py-0.5 rounded bg-slate-500/10 text-text-primary text-[11px]">IPI {it.aliq_ipi_perc}%</span>
+                        <>
+                          {it.tem_st ? (
+                            <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-700 font-semibold text-[11px]">
+                              ST Ativo (MVA {it.mva_percent}%)
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded bg-slate-500/10 text-text-muted text-[11px]">Sem ST</span>
+                          )}
+                          {it.eh_bit && (
+                            <span className="px-2 py-0.5 rounded bg-sky-500/15 text-sky-700 font-semibold text-[11px]">BIT (Redução de Base)</span>
+                          )}
+                          {it.aliq_ipi_perc > 0 && (
+                            <span className="px-2 py-0.5 rounded bg-slate-500/10 text-text-primary text-[11px]">IPI {it.aliq_ipi_perc}%</span>
+                          )}
+                        </>
                       )}
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2">
-                      <SupplierPicker
-                        supplierId={it.supplier_id}
-                        fornecedorNome={it.fornecedor_nome}
-                        ufFornecedor={it.uf_fornecedor}
-                        initialSuppliers={suppliers}
-                        onSelect={(sel) => updateItem(idx, sel)}
-                      />
-                      <input type="text" maxLength={2} value={it.uf_fornecedor} onChange={(e) => updateItem(idx, { uf_fornecedor: e.target.value.toUpperCase() })} className="w-11 bg-surface border border-border-subtle rounded px-1.5 py-1 uppercase text-center" title="UF Fornecedor" />
-                      <select value={it.regime_fornecedor} onChange={(e) => updateItem(idx, { regime_fornecedor: e.target.value })} className="bg-surface border border-border-subtle rounded px-2 py-1 text-xs">
-                        <option value="REGULAR">Regular (Créd. Integral)</option>
-                        <option value="SIMPLES_DAS">Simples DAS</option>
-                        <option value="SIMPLES_OPCAO_REGULAR">Simples c/ Opção Regular</option>
-                        <option value="MEI">MEI</option>
-                      </select>
-                      <button
-                        type="button"
-                        onClick={() => setExpandedItemIdx((p) => ({ ...p, [idx]: !isExpanded }))}
-                        className="flex items-center gap-1 px-2 py-1 rounded border border-border-subtle bg-surface hover:bg-bg-deep text-[11px] font-medium cursor-pointer"
-                      >
-                        {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-                        Ajustar regras
-                      </button>
-                    </div>
+                    {it.natureza === 'SERVICO' ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <select
+                          value={it.origem_custo_servico || 'FOLHA_PROPRIA'}
+                          onChange={(e) => {
+                            const orig = e.target.value;
+                            const reg = orig === 'TERCEIRO_SIMPLES' ? 'SIMPLES_DAS' : 'REGULAR';
+                            updateItem(idx, { origem_custo_servico: orig, regime_fornecedor: reg });
+                          }}
+                          className="bg-surface border border-border-subtle rounded px-2 py-1 text-xs"
+                          title="Origem do Custo do Serviço"
+                        >
+                          <option value="FOLHA_PROPRIA">Mão de Obra Própria (CLT)</option>
+                          <option value="TERCEIRO_REGULAR">Terceiro Regular (Créd. CBS/IBS)</option>
+                          <option value="TERCEIRO_SIMPLES">Terceiro Simples Nacional</option>
+                        </select>
+                        <div className="flex items-center gap-1 bg-surface border border-border-subtle rounded px-2 py-1">
+                          <span className="text-[10px] text-text-muted font-semibold">ISS %</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={5}
+                            step="0.01"
+                            value={it.aliq_iss_atual}
+                            onChange={(e) => updateItem(idx, { aliq_iss_atual: Number(e.target.value) || 0 })}
+                            className="w-12 bg-transparent text-right text-xs outline-none"
+                          />
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <SupplierPicker
+                          supplierId={it.supplier_id}
+                          fornecedorNome={it.fornecedor_nome}
+                          ufFornecedor={it.uf_fornecedor}
+                          initialSuppliers={suppliers}
+                          onSelect={(sel) => updateItem(idx, sel)}
+                        />
+                        <input type="text" maxLength={2} value={it.uf_fornecedor} onChange={(e) => updateItem(idx, { uf_fornecedor: e.target.value.toUpperCase() })} className="w-11 bg-surface border border-border-subtle rounded px-1.5 py-1 uppercase text-center" title="UF Fornecedor" />
+                        <select value={it.regime_fornecedor} onChange={(e) => updateItem(idx, { regime_fornecedor: e.target.value })} className="bg-surface border border-border-subtle rounded px-2 py-1 text-xs">
+                          <option value="REGULAR">Regular (Créd. Integral)</option>
+                          <option value="SIMPLES_DAS">Simples DAS</option>
+                          <option value="SIMPLES_OPCAO_REGULAR">Simples c/ Opção Regular</option>
+                          <option value="MEI">MEI</option>
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => setExpandedItemIdx((p) => ({ ...p, [idx]: !isExpanded }))}
+                          className="flex items-center gap-1 px-2 py-1 rounded border border-border-subtle bg-surface hover:bg-bg-deep text-[11px] font-medium cursor-pointer"
+                        >
+                          {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                          Ajustar regras
+                        </button>
+                      </div>
+                    )}
                   </div>
 
                   {isExpanded && (
@@ -1489,12 +2158,17 @@ const HomologationLabPage: React.FC = () => {
                       { label: 'IBS UF + Municipal (Por Fora)', value: `${fmtBrl(s.ibs_debito)} (${pctOf(s.ibs_debito, s.receita_bruta)})` },
                       { label: 'ICMS-ST / IPI Saída', value: `${fmtBrl((s.icms_st_saida || 0) + (s.ipi_saida || 0))} (${pctOf((s.icms_st_saida || 0) + (s.ipi_saida || 0), s.receita_bruta)})` },
                       { label: '(=) Total Tributos Venda', value: `${fmtBrl(s.tributos_venda_total)} (${fmtPct(s.carga_efetiva_perc)})`, highlight: true },
+                      { label: '(–) Créditos na Entrada (Conta-Corrente)', value: `- ${fmtBrl(s.creditos_total)} (${pctOf(s.creditos_total, s.receita_bruta)})` },
+                      { label: '(=) Carga Líquida a Recolher (Déb. − Créd.)', value: `${fmtBrl(Math.max(0, Number(s.tributos_venda_total || 0) - Number(s.creditos_total || 0)))} (${pctOf(Math.max(0, Number(s.tributos_venda_total || 0) - Number(s.creditos_total || 0)), s.receita_bruta)})`, highlight: true },
                     ]}
-                    footer={`Por Dentro: ${fmtBrl(s.tributos_por_dentro)} (${pctOf(s.tributos_por_dentro, s.receita_bruta)}) | Por Fora: ${fmtBrl(s.tributos_por_fora)} (${pctOf(s.tributos_por_fora, s.receita_bruta)}).`}
+                    footer={`Na NF-e destaca ${fmtBrl(s.tributos_venda_total)}. Na apuração global CNPJ (LC 214/2025), os créditos de entrada abatem os débitos do período.`}
                   >
                     <span className="text-[10px] font-bold uppercase text-text-muted">Carga Trib. Venda</span>
                   </CalcTooltip>
                   <strong className="text-base text-amber-700 block mt-0.5">{fmtBrl(s.tributos_venda_total)} ({fmtPct(s.carga_efetiva_perc)})</strong>
+                  <span className="text-[10px] text-emerald-700 dark:text-emerald-400 font-semibold block mt-0.5">
+                    Líq. a recolher: {fmtBrl(Math.max(0, Number(s.tributos_venda_total || 0) - Number(s.creditos_total || 0)))} ({pctOf(Math.max(0, Number(s.tributos_venda_total || 0) - Number(s.creditos_total || 0)), s.receita_bruta)})
+                  </span>
                 </div>
 
                 <div className="bg-surface border border-border-subtle rounded-xl p-3">
@@ -1506,7 +2180,9 @@ const HomologationLabPage: React.FC = () => {
                       { label: '(–) Tributos Por Dentro', value: `${fmtBrl(s.tributos_por_dentro)} (${pctOf(s.tributos_por_dentro, s.receita_bruta)})` },
                       { label: '(=) Receita Líquida', value: `${fmtBrl(s.receita_liquida)} (${pctOf(s.receita_liquida, s.receita_bruta)})` },
                       { label: '(–) Custo Líq. (Compra − Créd.)', value: `${fmtBrl(s.custo_liquido)} (${pctOf(s.custo_liquido, s.receita_bruta)})` },
-                      { label: '(=) Lucro Líquido / Bruto', value: `${fmtBrl(s.lucro_bruto)} (${fmtPct(s.margem_liquida_perc)})`, highlight: true },
+                      { label: '(=) Lucro Antes IRPJ/CSLL (LAIR)', value: `${fmtBrl(s.lucro_antes_irpj_csll ?? s.lucro_bruto)} (${pctOf(s.lucro_antes_irpj_csll ?? s.lucro_bruto, s.receita_bruta)})` },
+                      { label: '(–) IRPJ + CSLL Estimados', value: `${fmtBrl(s.irpj_csll_total || 0)} (${pctOf(s.irpj_csll_total || 0, s.receita_bruta)})` },
+                      { label: '(=) Lucro Líquido Final', value: `${fmtBrl(s.lucro_bruto)} (${fmtPct(s.margem_liquida_perc)})`, highlight: true },
                     ]}
                     footer="CBS e IBS por fora são repassados no vNFTot e não reduzem a Receita Líquida."
                   >
@@ -1522,7 +2198,15 @@ const HomologationLabPage: React.FC = () => {
             {[
               { id: 'memoria', label: 'Composição Compra & Venda (Cascata)', icon: Calculator },
               { id: 'drv', label: 'DRV Comparativa', icon: TrendingUp },
-              { id: 'espelho', label: 'Espelho da Nota', icon: FileText },
+              {
+                id: 'espelho',
+                label:
+                  (result.espelho_nota?.itens || []).length > 0 &&
+                  (result.espelho_nota?.itens || []).every((i: any) => i.natureza === 'SERVICO')
+                    ? 'Espelho NFS-e / DANFSe'
+                    : 'Espelho da Nota',
+                icon: FileText,
+              },
               { id: 'cenarios', label: 'Cenários (2026–2033 / Fornecedor)', icon: Calculator },
               { id: 'insights', label: 'Insights da Legislação', icon: Info },
             ].map((t) => {
@@ -1613,25 +2297,46 @@ const HomologationLabPage: React.FC = () => {
                               <td className="p-1.5">
                                 <CalcTooltip
                                   title={c.etapa}
-                                  lines={[
-                                    { label: 'Regra / Fórmula', value: c.formula },
-                                    { label: 'Base de Cálculo', value: fmtBrl(c.base) },
-                                    { label: 'Alíquota Aplicada', value: fmtPct(c.aliquota) },
-                                    { label: '(=) Valor Calculado', value: fmtBrl(c.valor), highlight: true },
-                                  ]}
+                                  lines={
+                                    Array.isArray(c.detalhes) && c.detalhes.length > 0
+                                      ? c.detalhes
+                                      : [
+                                          { label: 'Regra / Fórmula', value: c.formula },
+                                          { label: 'Base de Cálculo', value: fmtBrl(c.base) },
+                                          { label: 'Alíquota Aplicada', value: fmtPct(c.aliquota) },
+                                          { label: '(=) Valor Calculado', value: fmtBrl(c.valor), highlight: true },
+                                        ]
+                                  }
                                   footer={`Efeito na compra: ${c.efeito}`}
                                 >
                                   <span className="font-medium">{c.etapa}</span>
                                 </CalcTooltip>
                                 <div className="text-[10px] text-text-muted">{c.formula}</div>
                               </td>
-                              <td className="p-1.5 text-right">{fmtBrl(c.base)}</td>
-                              <td className="p-1.5 text-right font-mono">{fmtPct(c.aliquota)}</td>
-                              <td className="p-1.5 text-right font-semibold">{fmtBrl(c.valor)}</td>
+                              <td className="p-1.5 text-right whitespace-nowrap">{fmtBrl(c.base)}</td>
+                              <td className="p-1.5 text-right font-mono whitespace-nowrap">{fmtPct(c.aliquota)}</td>
+                              <td className="p-1.5 text-right font-semibold whitespace-nowrap">{fmtBrl(c.valor)}</td>
                               <td className="p-1.5 text-[11px]">{c.efeito}</td>
                             </tr>
                           ))}
                         </tbody>
+                        <tfoot className="border-t-2 border-border-subtle bg-bg-deep/60 text-xs font-semibold">
+                          <tr>
+                            <td className="p-1.5" colSpan={3}>Total Nota de Compra (Produto + Frete/IPI/ST/DIFAL)</td>
+                            <td className="p-1.5 text-right whitespace-nowrap">{fmtBrl(m.total_nota_compra)}</td>
+                            <td className="p-1.5 text-[11px] text-text-muted whitespace-nowrap">Total Compra</td>
+                          </tr>
+                          <tr className="text-emerald-700 dark:text-emerald-400">
+                            <td className="p-1.5" colSpan={3}>(–) Total Créditos Aproveitáveis (Entrada)</td>
+                            <td className="p-1.5 text-right whitespace-nowrap">- {fmtBrl(Number(m.credito_legado || 0) + Number(m.credito_cbs || 0) + Number(m.credito_ibs || 0))}</td>
+                            <td className="p-1.5 text-[11px] whitespace-nowrap">Abate Custo</td>
+                          </tr>
+                          <tr className="bg-teal-500/10 font-bold text-text-primary">
+                            <td className="p-1.5" colSpan={3}>(=) Custo Líquido Real do Item</td>
+                            <td className="p-1.5 text-right whitespace-nowrap">{fmtBrl(m.custo_liquido)}</td>
+                            <td className="p-1.5 text-[11px] whitespace-nowrap">Base Margem</td>
+                          </tr>
+                        </tfoot>
                       </table>
                     </div>
                     <div>
@@ -1664,13 +2369,53 @@ const HomologationLabPage: React.FC = () => {
                                 </CalcTooltip>
                                 <div className="text-[10px] text-text-muted">{v.formula}</div>
                               </td>
-                              <td className="p-1.5 text-right">{fmtBrl(v.base)}</td>
-                              <td className="p-1.5 text-right font-mono">{fmtPct(v.aliquota)}</td>
-                              <td className="p-1.5 text-right font-semibold">{fmtBrl(v.valor)}</td>
+                              <td className="p-1.5 text-right whitespace-nowrap">{fmtBrl(v.base)}</td>
+                              <td className="p-1.5 text-right font-mono whitespace-nowrap">{fmtPct(v.aliquota)}</td>
+                              <td className="p-1.5 text-right font-semibold whitespace-nowrap">{fmtBrl(v.valor)}</td>
                               <td className="p-1.5 text-[11px]">{v.natureza_trib}</td>
                             </tr>
                           ))}
                         </tbody>
+                        {(() => {
+                          const tribRows = (m.cascata_venda || []).slice(1);
+                          const totTrib = tribRows.reduce((acc: number, x: any) => acc + Number(x.valor || 0), 0);
+                          const totPorFora = tribRows
+                            .filter((x: any) => String(x.natureza_trib || '').toLowerCase().includes('por fora'))
+                            .reduce((acc: number, x: any) => acc + Number(x.valor || 0), 0);
+                          const totPorDentro = totTrib - totPorFora;
+                          const recBase = Number(m.valor_venda_total || 0);
+                          const cargaPct = recBase > 0 ? (totTrib / recBase) * 100 : 0;
+                          const credEntradaItem = Number(m.credito_legado || 0) + Number(m.credito_cbs || 0) + Number(m.credito_ibs || 0);
+                          const liqRecolherItem = Math.max(0, totTrib - credEntradaItem);
+                          const liqPct = recBase > 0 ? (liqRecolherItem / recBase) * 100 : 0;
+                          return (
+                            <tfoot className="border-t-2 border-border-subtle bg-bg-deep/60 text-xs font-semibold">
+                              <tr>
+                                <td className="p-1.5" colSpan={2}>Total Tributos na Venda (Por Dentro + Por Fora)</td>
+                                <td className="p-1.5 text-right font-mono whitespace-nowrap">{fmtPct(cargaPct)}</td>
+                                <td className="p-1.5 text-right text-amber-700 dark:text-amber-400 whitespace-nowrap">{fmtBrl(totTrib)}</td>
+                                <td className="p-1.5 text-[11px] text-text-muted whitespace-nowrap">Dentro: {fmtBrl(totPorDentro)}</td>
+                              </tr>
+                              <tr className="text-emerald-700 dark:text-emerald-400">
+                                <td className="p-1.5" colSpan={2}>(–) Crédito Aproveitável na Entrada (Conta-Corrente CNPJ)</td>
+                                <td className="p-1.5 text-right font-mono whitespace-nowrap">{recBase > 0 ? fmtPct((credEntradaItem / recBase) * 100) : '0,00%'}</td>
+                                <td className="p-1.5 text-right whitespace-nowrap">- {fmtBrl(credEntradaItem)}</td>
+                                <td className="p-1.5 text-[11px] whitespace-nowrap">Abate Débito</td>
+                              </tr>
+                              <tr className="bg-amber-500/10 font-bold text-text-primary">
+                                <td className="p-1.5" colSpan={2}>(=) Carga Tributária Líquida a Recolher (Débito − Crédito)</td>
+                                <td className="p-1.5 text-right font-mono whitespace-nowrap">{fmtPct(liqPct)}</td>
+                                <td className="p-1.5 text-right whitespace-nowrap">{fmtBrl(liqRecolherItem)}</td>
+                                <td className="p-1.5 text-[11px] text-text-muted whitespace-nowrap">NF-e destaca {fmtBrl(totTrib)}</td>
+                              </tr>
+                              <tr className="bg-teal-500/10 font-bold text-text-primary">
+                                <td className="p-1.5" colSpan={3}>(=) Total Faturado na NF (Venda + Por Fora / vNFTot)</td>
+                                <td className="p-1.5 text-right whitespace-nowrap">{fmtBrl(recBase + totPorFora)}</td>
+                                <td className="p-1.5 text-[11px] whitespace-nowrap">vNFTot Item</td>
+                              </tr>
+                            </tfoot>
+                          );
+                        })()}
                       </table>
                     </div>
                   </div>
@@ -1802,8 +2547,23 @@ const HomologationLabPage: React.FC = () => {
                         <td className="p-2 text-right">{renderVal(d26.custo_liquido, d26.receita_bruta)}</td>
                         <td className="p-2 text-right">{renderVal(dAno.custo_liquido, dAno.receita_bruta)}</td>
                       </tr>
+                      <tr>
+                        <td className="p-2">(=) Lucro Antes IRPJ / CSLL (LAIR)</td>
+                        <td className="p-2 text-right">{renderVal(d26.lucro_antes_irpj_csll ?? d26.lucro_bruto, d26.receita_bruta)}</td>
+                        <td className="p-2 text-right">{renderVal(dAno.lucro_antes_irpj_csll ?? dAno.lucro_bruto, dAno.receita_bruta)}</td>
+                      </tr>
+                      <tr>
+                        <td className="p-2">(–) IRPJ Estimado (c/ Adicional 10%)</td>
+                        <td className="p-2 text-right text-amber-700 dark:text-amber-300">{renderVal(d26.irpj_debito || 0, d26.receita_bruta)}</td>
+                        <td className="p-2 text-right text-amber-700 dark:text-amber-300">{renderVal(dAno.irpj_debito || 0, dAno.receita_bruta)}</td>
+                      </tr>
+                      <tr>
+                        <td className="p-2">(–) CSLL Estimada (c/ Bônus Adimplência 8%)</td>
+                        <td className="p-2 text-right text-amber-700 dark:text-amber-300">{renderVal(d26.csll_debito || 0, d26.receita_bruta)}</td>
+                        <td className="p-2 text-right text-amber-700 dark:text-amber-300">{renderVal(dAno.csll_debito || 0, dAno.receita_bruta)}</td>
+                      </tr>
                       <tr className="font-bold bg-teal-500/10">
-                        <td className="p-2">(=) Lucro Bruto / Margem Líquida s/ Receita</td>
+                        <td className="p-2">(=) Lucro Líquido Final / Margem s/ Receita</td>
                         <td className="p-2 text-right">{fmtBrl(d26.lucro_bruto)} ({fmtPct(d26.margem_liquida_perc)})</td>
                         <td className="p-2 text-right">{fmtBrl(dAno.lucro_bruto)} ({fmtPct(dAno.margem_liquida_perc)})</td>
                       </tr>
@@ -1824,49 +2584,166 @@ const HomologationLabPage: React.FC = () => {
             </div>
           )}
 
-          {activeTab === 'espelho' && (
-            <div className="bg-surface border border-border-subtle rounded-xl p-4 space-y-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h3 className="text-sm font-bold text-text-primary">{result.espelho_nota.titulo}</h3>
-                  <p className="text-xs text-text-muted">Emissão simulada: {result.espelho_nota.data_emissao_simulada} • Total vNFTot: <strong>{fmtBrl(result.espelho_nota.totais.v_nftot)}</strong></p>
+          {activeTab === 'espelho' && (() => {
+            const esp = result.espelho_nota;
+            const tots = esp.totais;
+            const emit = result.emitente || {};
+            const cli = result.cliente || {};
+            const recBruta = Number(tots.receita_bruta || 0);
+            const custoBruto = Number(tots.custo_bruto || 0);
+            const pctRec = (v: number) => (recBruta > 0 ? fmtPct((Number(v || 0) / recBruta) * 100) : '0,00%');
+            const pctCmp = (v: number) => (custoBruto > 0 ? fmtPct((Number(v || 0) / custoBruto) * 100) : '0,00%');
+            return (
+              <div className="bg-surface border border-border-subtle rounded-xl p-4 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-text-primary">{esp.titulo}</h3>
+                    <p className="text-xs text-text-muted">Emissão simulada: {esp.data_emissao_simulada} • Padrão DANFE ({ano}) • Total vNFTot: <strong>{fmtBrl(tots.v_nftot)}</strong></p>
+                  </div>
+                  <button type="button" onClick={() => handleDownloadPdf('espelho')} className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-teal-600 text-white hover:bg-teal-700 cursor-pointer">
+                    <Download className="w-3.5 h-3.5" /> Baixar Espelho DANFE em PDF
+                  </button>
                 </div>
-                <button type="button" onClick={() => handleDownloadPdf('espelho')} className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-teal-600 text-white hover:bg-teal-700 cursor-pointer">
-                  <Download className="w-3.5 h-3.5" /> Baixar Espelho em PDF
-                </button>
+
+                {/* Quadro DANFE Simulado */}
+                <div className="border border-slate-400 dark:border-slate-600 rounded bg-white text-slate-900 p-3 space-y-2 text-[11px]">
+                  <div className="grid grid-cols-1 md:grid-cols-12 border border-slate-800">
+                    <div className="md:col-span-5 p-2 border-b md:border-b-0 md:border-r border-slate-800">
+                      <div className="font-extrabold text-sm">{emit.nome_fantasia || emit.razao_social}</div>
+                      <div className="font-bold text-xs">{emit.razao_social}</div>
+                      <div className="text-[10px] text-slate-700 mt-1">CNPJ: {emit.cnpj || '-'} • IE: {emit.inscricao_estadual || 'ISENTO'} • UF: {emit.uf || '-'}</div>
+                    </div>
+                    <div className="md:col-span-3 p-2 border-b md:border-b-0 md:border-r border-slate-800 text-center">
+                      <div className="font-extrabold text-sm">DANFE</div>
+                      <div className="text-[10px]">Documento Auxiliar da NF-e</div>
+                      <div className="font-bold mt-1">1 - SAÍDA • Nº 000.000.001 • SÉRIE 001</div>
+                    </div>
+                    <div className="md:col-span-4 p-2 text-center">
+                      <div className="text-[9px] uppercase text-slate-600">Chave de Acesso Simulada ({ano})</div>
+                      <div className="font-mono font-bold text-[10px] mt-0.5">51{String(ano).slice(2)} 12{(emit.cnpj || '00000000000000').slice(0, 14)} 5500 1000 0000 0110 0000 0017</div>
+                      <div className="text-[9px] text-slate-600 mt-1">PROTOCOLO HOMOLOGAÇÃO • {esp.data_emissao_simulada}</div>
+                    </div>
+                  </div>
+
+                  {/* Destinatário */}
+                  <div className="border border-slate-800 p-2 grid grid-cols-1 md:grid-cols-4 gap-2 bg-slate-50">
+                    <div className="md:col-span-2"><span className="block text-[9px] uppercase text-slate-500">Destinatário / Remetente</span><strong>{cli.razao_social || 'Cliente Homologação'}</strong></div>
+                    <div><span className="block text-[9px] uppercase text-slate-500">CNPJ / CPF</span><strong>{cli.cnpj || '-'}</strong></div>
+                    <div><span className="block text-[9px] uppercase text-slate-500">UF / Tipo</span><strong>{cli.uf || '-'} ({cli.tipo || 'PRIVADO'})</strong></div>
+                  </div>
+
+                  {/* Cálculo do Imposto */}
+                  <div className="grid grid-cols-2 sm:grid-cols-5 border border-slate-800 divide-y sm:divide-y-0 sm:divide-x divide-slate-800 text-right">
+                    <div className="p-1.5"><span className="block text-[9px] uppercase text-slate-500 text-left">BC ICMS</span><strong>{fmtBrl(tots.bc_icms_total || 0)}</strong></div>
+                    <div className="p-1.5"><span className="block text-[9px] uppercase text-slate-500 text-left">Valor ICMS</span><strong>{fmtBrl(tots.icms_debito)}</strong></div>
+                    <div className="p-1.5"><span className="block text-[9px] uppercase text-slate-500 text-left">BC ICMS ST</span><strong>{fmtBrl(tots.bc_icms_st_total || 0)}</strong></div>
+                    <div className="p-1.5"><span className="block text-[9px] uppercase text-slate-500 text-left">Valor ICMS ST</span><strong>{fmtBrl(tots.icms_st_saida)}</strong></div>
+                    <div className="p-1.5"><span className="block text-[9px] uppercase text-slate-500 text-left">Total Produtos</span><strong>{fmtBrl(tots.receita_bruta)}</strong></div>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-5 border border-slate-800 divide-y sm:divide-y-0 sm:divide-x divide-slate-800 text-right bg-teal-50/70">
+                    <div className="p-1.5"><span className="block text-[9px] uppercase text-teal-800 text-left">CBS ({ano})</span><strong>{fmtBrl(tots.cbs_debito)}</strong></div>
+                    <div className="p-1.5"><span className="block text-[9px] uppercase text-teal-800 text-left">IBS UF ({ano})</span><strong>{fmtBrl(tots.ibs_uf_debito)}</strong></div>
+                    <div className="p-1.5"><span className="block text-[9px] uppercase text-teal-800 text-left">IBS Mun ({ano})</span><strong>{fmtBrl(tots.ibs_mun_debito)}</strong></div>
+                    <div className="p-1.5"><span className="block text-[9px] uppercase text-slate-600 text-left">Valor IPI</span><strong>{fmtBrl(tots.ipi_saida)}</strong></div>
+                    <div className="p-1.5 bg-slate-100"><span className="block text-[9px] uppercase text-slate-800 text-left font-bold">Total da Nota (vNFTot)</span><strong className="text-xs">{fmtBrl(tots.v_nftot)}</strong></div>
+                  </div>
+
+                  {/* Tabela 16 colunas DANFE */}
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-[10px] border-collapse border border-slate-800">
+                      <thead>
+                        <tr className="bg-slate-200 text-slate-900 uppercase">
+                          <th className="p-1 border border-slate-800 text-left">Cód.</th>
+                          <th className="p-1 border border-slate-800 text-left">Descrição do Produto / Serviço</th>
+                          <th className="p-1 border border-slate-800">NCM/SH</th>
+                          <th className="p-1 border border-slate-800">CST</th>
+                          <th className="p-1 border border-slate-800">CFOP</th>
+                          <th className="p-1 border border-slate-800">Unid.</th>
+                          <th className="p-1 border border-slate-800 text-right">Quant.</th>
+                          <th className="p-1 border border-slate-800 text-right">V. Unit.</th>
+                          <th className="p-1 border border-slate-800 text-right">V. Total</th>
+                          <th className="p-1 border border-slate-800 text-right">BC ICMS</th>
+                          <th className="p-1 border border-slate-800 text-right">V. ICMS</th>
+                          <th className="p-1 border border-slate-800 text-right">V. IPI</th>
+                          <th className="p-1 border border-slate-800 text-right">Alíq. ICMS</th>
+                          <th className="p-1 border border-slate-800 text-right">Alíq. IPI</th>
+                          <th className="p-1 border border-slate-800 text-right bg-teal-100">CBS</th>
+                          <th className="p-1 border border-slate-800 text-right bg-teal-100">IBS</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {esp.itens.map((it: any) => (
+                          <tr key={it.ordem} className="border-b border-slate-300">
+                            <td className="p-1 border-x border-slate-800 font-mono">{it.codigo_produto || it.ordem}</td>
+                            <td className="p-1 border-x border-slate-800 font-medium">{it.descricao}</td>
+                            <td className="p-1 border-x border-slate-800 font-mono text-center">{it.ncm_nbs}</td>
+                            <td className="p-1 border-x border-slate-800 font-mono text-center">{it.cst_icms || '000'}</td>
+                            <td className="p-1 border-x border-slate-800 font-mono text-center">{it.cfop || '5102'}</td>
+                            <td className="p-1 border-x border-slate-800 text-center">{it.unidade || 'UN'}</td>
+                            <td className="p-1 border-x border-slate-800 text-right">{Number(it.quantidade || 0).toLocaleString('pt-BR', { minimumFractionDigits: 3 })}</td>
+                            <td className="p-1 border-x border-slate-800 text-right">{fmtBrl(it.valor_unitario)}</td>
+                            <td className="p-1 border-x border-slate-800 text-right font-semibold">{fmtBrl(it.valor_total)}</td>
+                            <td className="p-1 border-x border-slate-800 text-right">{fmtBrl(it.bc_icms || 0)}</td>
+                            <td className="p-1 border-x border-slate-800 text-right">{fmtBrl(it.valor_icms || 0)}</td>
+                            <td className="p-1 border-x border-slate-800 text-right">{fmtBrl(it.valor_ipi || 0)}</td>
+                            <td className="p-1 border-x border-slate-800 text-right">{fmtPct(it.aliq_icms || 0)}</td>
+                            <td className="p-1 border-x border-slate-800 text-right">{fmtPct(it.aliq_ipi || 0)}</td>
+                            <td className="p-1 border-x border-slate-800 text-right font-bold bg-teal-50">{fmtBrl(it.valor_cbs)}</td>
+                            <td className="p-1 border-x border-slate-800 text-right font-bold bg-teal-50">{fmtBrl(it.valor_ibs)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {/* Relatório Sintético de Valores e % */}
+                <div className="border border-border-subtle rounded-xl p-4 bg-bg-deep/30 space-y-3">
+                  <h4 className="text-xs font-bold uppercase text-text-primary tracking-wider">Relatório Sintético de Valores e % de Incidência ({ano})</h4>
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+                    <table className="w-full border-collapse bg-surface rounded-lg overflow-hidden border border-border-subtle">
+                      <thead>
+                        <tr className="bg-bg-deep text-text-muted uppercase text-[10px]">
+                          <th className="p-2 text-left">Entrada / Compra &amp; Créditos</th>
+                          <th className="p-2 text-right">Valor</th>
+                          <th className="p-2 text-right">% s/ Compra</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border-subtle">
+                        <tr><td className="p-2">Valor dos Produtos / Aquisição</td><td className="p-2 text-right">{fmtBrl(custoBruto)}</td><td className="p-2 text-right font-mono">100,00%</td></tr>
+                        <tr><td className="p-2">(+) Frete / IPI / ICMS-ST / DIFAL Compra</td><td className="p-2 text-right">{fmtBrl(Number(tots.total_nota_compra || 0) - custoBruto)}</td><td className="p-2 text-right font-mono">{pctCmp(Number(tots.total_nota_compra || 0) - custoBruto)}</td></tr>
+                        <tr className="font-semibold bg-bg-deep/40"><td className="p-2">(=) Total Nota de Compra</td><td className="p-2 text-right">{fmtBrl(tots.total_nota_compra)}</td><td className="p-2 text-right font-mono">{pctCmp(tots.total_nota_compra)}</td></tr>
+                        <tr><td className="p-2 text-emerald-700">(–) Crédito ICMS / PIS / COFINS</td><td className="p-2 text-right text-emerald-700">{fmtBrl(tots.creditos_legados)}</td><td className="p-2 text-right font-mono text-emerald-700">{pctCmp(tots.creditos_legados)}</td></tr>
+                        <tr><td className="p-2 text-emerald-700">(–) Crédito CBS (Entrada)</td><td className="p-2 text-right text-emerald-700">{fmtBrl(tots.cbs_credito)}</td><td className="p-2 text-right font-mono text-emerald-700">{pctCmp(tots.cbs_credito)}</td></tr>
+                        <tr><td className="p-2 text-emerald-700">(–) Crédito IBS (Entrada)</td><td className="p-2 text-right text-emerald-700">{fmtBrl(tots.ibs_credito)}</td><td className="p-2 text-right font-mono text-emerald-700">{pctCmp(tots.ibs_credito)}</td></tr>
+                        <tr className="font-bold bg-bg-deep/60"><td className="p-2">(=) Custo Líquido Real</td><td className="p-2 text-right">{fmtBrl(tots.custo_liquido)}</td><td className="p-2 text-right font-mono">{pctCmp(tots.custo_liquido)}</td></tr>
+                      </tbody>
+                    </table>
+
+                    <table className="w-full border-collapse bg-surface rounded-lg overflow-hidden border border-border-subtle">
+                      <thead>
+                        <tr className="bg-bg-deep text-text-muted uppercase text-[10px]">
+                          <th className="p-2 text-left">Saída / Venda, Tributos &amp; Margem</th>
+                          <th className="p-2 text-right">Valor</th>
+                          <th className="p-2 text-right">% s/ Rec. Bruta</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border-subtle">
+                        <tr><td className="p-2">(+) Receita Bruta (Produtos/Serviços)</td><td className="p-2 text-right">{fmtBrl(recBruta)}</td><td className="p-2 text-right font-mono">100,00%</td></tr>
+                        <tr><td className="p-2">(–) ICMS / DIFAL / ISS / PIS-COFINS (Por Dentro)</td><td className="p-2 text-right">{fmtBrl(tots.tributos_por_dentro)}</td><td className="p-2 text-right font-mono">{pctRec(tots.tributos_por_dentro)}</td></tr>
+                        <tr className="font-semibold bg-bg-deep/40"><td className="p-2">(=) Receita Líquida</td><td className="p-2 text-right">{fmtBrl(tots.receita_liquida)}</td><td className="p-2 text-right font-mono">{pctRec(tots.receita_liquida)}</td></tr>
+                        <tr><td className="p-2">(+) CBS Saída (Por Fora)</td><td className="p-2 text-right">{fmtBrl(tots.cbs_debito)}</td><td className="p-2 text-right font-mono">{pctRec(tots.cbs_debito)}</td></tr>
+                        <tr><td className="p-2">(+) IBS UF + Municipal (Por Fora)</td><td className="p-2 text-right">{fmtBrl(tots.ibs_debito)}</td><td className="p-2 text-right font-mono">{pctRec(tots.ibs_debito)}</td></tr>
+                        <tr><td className="p-2 font-semibold text-amber-700">(=) Carga Tributária Total Venda</td><td className="p-2 text-right font-semibold text-amber-700">{fmtBrl(tots.tributos_venda_total)}</td><td className="p-2 text-right font-mono font-semibold text-amber-700">{fmtPct(tots.carga_efetiva_perc)}</td></tr>
+                        <tr><td className="p-2 text-emerald-700">(=) Saldo Líquido a Recolher (Débito − Crédito Entrada)</td><td className="p-2 text-right font-semibold text-emerald-700">{fmtBrl(Math.max(0, Number(tots.tributos_venda_total || 0) - Number(tots.creditos_total || 0)))}</td><td className="p-2 text-right font-mono text-emerald-700">{pctRec(Math.max(0, Number(tots.tributos_venda_total || 0) - Number(tots.creditos_total || 0)))}</td></tr>
+                        <tr className="font-bold bg-teal-500/10"><td className="p-2">(=) Lucro / Margem &amp; vNFTot</td><td className="p-2 text-right">{fmtBrl(tots.lucro_bruto)} / {fmtBrl(tots.v_nftot)}</td><td className="p-2 text-right font-mono">{fmtPct(tots.margem_liquida_perc)}</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
               </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs border-collapse">
-                  <thead>
-                    <tr className="bg-bg-deep text-text-muted uppercase">
-                      <th className="p-2 text-left">Item</th>
-                      <th className="p-2">NCM/NBS</th>
-                      <th className="p-2">CST / cClassTrib</th>
-                      <th className="p-2 text-right">V. Total</th>
-                      <th className="p-2 text-right">CBS</th>
-                      <th className="p-2 text-right">IBS</th>
-                      <th className="p-2 text-right">ICMS/ISS</th>
-                      <th className="p-2 text-right">ICMS-ST</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border-subtle">
-                    {result.espelho_nota.itens.map((it: any) => (
-                      <tr key={it.ordem}>
-                        <td className="p-2 font-medium">{it.ordem}. {it.descricao}</td>
-                        <td className="p-2 font-mono">{it.ncm_nbs}</td>
-                        <td className="p-2 font-mono">{it.cst} / {it.cclasstrib} (ICMS {it.cst_icms})</td>
-                        <td className="p-2 text-right">{fmtBrl(it.valor_total)}</td>
-                        <td className="p-2 text-right">{fmtBrl(it.valor_cbs)} ({fmtPct(it.aliq_cbs_perc)})</td>
-                        <td className="p-2 text-right">{fmtBrl(it.valor_ibs)} ({fmtPct(it.aliq_ibs_perc)})</td>
-                        <td className="p-2 text-right">{fmtBrl(it.valor_icms + it.valor_iss)}</td>
-                        <td className="p-2 text-right">{fmtBrl(it.valor_icms_st || 0)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
+            );
+          })()}
 
           {activeTab === 'cenarios' && (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">

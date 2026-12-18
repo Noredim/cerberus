@@ -13,6 +13,7 @@ from src.modules.ibscbs.homologation_service import (
     create_scenario,
     delete_scenario,
     duplicate_scenario,
+    get_company_homologation_params,
     import_nfe_for_homologation,
     import_opportunity_for_homologation,
     list_nfes_for_homologation,
@@ -20,6 +21,7 @@ from src.modules.ibscbs.homologation_service import (
     list_scenarios,
     run_homologation_simulation,
     search_products_for_homologation,
+    search_services_for_homologation,
     update_scenario,
 )
 from src.modules.users.models import User
@@ -39,6 +41,19 @@ def _cid(active_company_id: Optional[str]) -> Optional[UUID]:
         raise HTTPException(status_code=400, detail="X-Company-Id inválido.") from exc
 
 
+@router.get("/parametros-empresa")
+def get_parametros_empresa(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    active_company_id: Optional[str] = Depends(get_active_company),
+):
+    return get_company_homologation_params(
+        db=db,
+        tenant_id=current_user.tenant_id,
+        company_id=_cid(active_company_id),
+    )
+
+
 @router.get("/produtos")
 def search_produtos(
     q: Optional[str] = Query(None),
@@ -51,6 +66,21 @@ def search_produtos(
         db=db,
         tenant_id=current_user.tenant_id,
         uf_destino=uf_destino,
+        q=q,
+        limit=limit,
+    )
+
+
+@router.get("/servicos")
+def search_servicos(
+    q: Optional[str] = Query(None),
+    limit: int = Query(30, ge=1, le=100),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return search_services_for_homologation(
+        db=db,
+        tenant_id=current_user.tenant_id,
         q=q,
         limit=limit,
     )

@@ -1252,9 +1252,10 @@ def update_budget(db: Session, tenant_id: str, budget_id: str, data: SalesBudget
     old_responsavel_ids = [str(r.user_id) for r in budget.responsaveis]
     new_responsavel_ids = [str(uid) for uid in data.responsavel_ids]
 
-    db.query(SalesBudgetResponsavel).filter(SalesBudgetResponsavel.budget_id == budget.id).delete()
-    for uid in data.responsavel_ids:
-        db.add(SalesBudgetResponsavel(budget_id=budget.id, user_id=uid))
+    budget.responsaveis.clear()
+    db.flush()
+    for uid in dict.fromkeys(data.responsavel_ids):
+        budget.responsaveis.append(SalesBudgetResponsavel(budget_id=budget.id, user_id=uid))
 
     # Log addition and removal of participants
     added_ids = set(new_responsavel_ids) - set(old_responsavel_ids)

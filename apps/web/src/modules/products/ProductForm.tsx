@@ -833,7 +833,8 @@ const ProductForm: React.FC = () => {
 
                         {activeTab === 'pricing' && (
                             <ProductPriceFormation
-                                basePrice={0}
+                                basePrice={Number(formData.inside_cached_custo || 0)}
+                                erpCost={Number(formData.inside_cached_custo || 0)}
                                 stFlag={!!mvaResult?.found}
                                 bitFlag={benefits.some(b => b.nome?.toUpperCase().includes('BIT'))}
                                 importadoFlag={false}
