@@ -503,7 +503,7 @@ def invite_users_homologacao(
     from datetime import datetime, timedelta, timezone
     from src.modules.users.models import UserInvite
     from src.modules.companies.models import Company
-    from src.modules.messaging.models import SmtpConfig
+    from src.modules.messaging.models import EmailConfig
     from src.modules.messaging.service import _send_smtp_email
 
     user_roles = [r.role.name for r in current_user.roles]
@@ -511,8 +511,8 @@ def invite_users_homologacao(
         raise HTTPException(status_code=403, detail="Apenas administradores podem enviar convites.")
 
     smtp_cfg = (
-        db.query(SmtpConfig)
-        .filter(SmtpConfig.tenant_id == current_user.tenant_id, SmtpConfig.is_active == True)
+        db.query(EmailConfig)
+        .filter(EmailConfig.tenant_id == current_user.tenant_id, EmailConfig.is_active == True)
         .first()
     )
     if not smtp_cfg:
