@@ -121,7 +121,8 @@ const calcTargetSaleUnit = (params: {
   if (custo <= 0) return 0;
   const ano = Number(params.ano || 2027);
   const fatorIcmsIss = ano <= 2028 ? 1.0 : ano === 2029 ? 0.9 : ano === 2030 ? 0.8 : ano === 2031 ? 0.7 : ano === 2032 ? 0.6 : 0.0;
-  const pisCofins = ano === 2026 ? 0.0925 : 0.0;
+  const regEmp = (params.regimeEmpresa || 'LUCRO_PRESUMIDO').toUpperCase();
+  const pisCofins = ano >= 2027 || regEmp === 'SIMPLES_NACIONAL' ? 0.0 : regEmp === 'LUCRO_REAL' ? 0.0925 : 0.0365;
   const cbsRate = ano === 2026 ? 0.009 : ano <= 2028 ? 0.104 : 0.088;
   const ibsRate =
     ano === 2026 ? 0.001 : ano <= 2028 ? 0.001 : ano === 2029 ? 0.0177 : ano === 2030 ? 0.0354 : ano === 2031 ? 0.0531 : ano === 2032 ? 0.0708 : 0.177;
@@ -151,7 +152,6 @@ const calcTargetSaleUnit = (params: {
 
   const mAlvoFrac = Number(params.margemAlvoPerc || 0) / 100;
   const incIr = params.incluirIrpjCsll !== false;
-  const regEmp = (params.regimeEmpresa || 'LUCRO_PRESUMIDO').toUpperCase();
   const adicIrpj = params.incluirAdicionalIrpj !== false;
   const bonusCsll = params.bonusAdimplenciaCsll !== false;
 
@@ -2201,8 +2201,9 @@ const HomologationLabPage: React.FC = () => {
               {
                 id: 'espelho',
                 label:
-                  (result.espelho_nota?.itens || []).length > 0 &&
-                  (result.espelho_nota?.itens || []).every((i: any) => i.natureza === 'SERVICO')
+                  result.espelho_nota?.modelo_documento === 'DANFSE' ||
+                  ((result.espelho_nota?.itens || []).length > 0 &&
+                    (result.espelho_nota?.itens || []).every((i: any) => i.natureza === 'SERVICO' || i.natureza === 'LOCACAO'))
                     ? 'Espelho NFS-e / DANFSe'
                     : 'Espelho da Nota',
                 icon: FileText,
@@ -2593,19 +2594,134 @@ const HomologationLabPage: React.FC = () => {
             const custoBruto = Number(tots.custo_bruto || 0);
             const pctRec = (v: number) => (recBruta > 0 ? fmtPct((Number(v || 0) / recBruta) * 100) : '0,00%');
             const pctCmp = (v: number) => (custoBruto > 0 ? fmtPct((Number(v || 0) / custoBruto) * 100) : '0,00%');
+            const isDanfse =
+              esp.modelo_documento === 'DANFSE' ||
+              ((esp.itens || []).length > 0 && (esp.itens || []).every((i: any) => i.natureza === 'SERVICO' || i.natureza === 'LOCACAO'));
+            const hasServico = (esp.itens || []).some((i: any) => i.natureza === 'SERVICO');
+            const df = esp.danfse || {};
             return (
               <div className="bg-surface border border-border-subtle rounded-xl p-4 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h3 className="text-sm font-bold text-text-primary">{esp.titulo}</h3>
-                    <p className="text-xs text-text-muted">Emissão simulada: {esp.data_emissao_simulada} • Padrão DANFE ({ano}) • Total vNFTot: <strong>{fmtBrl(tots.v_nftot)}</strong></p>
+                    <p className="text-xs text-text-muted">
+                      Emissão simulada: {esp.data_emissao_simulada} • Padrão {isDanfse ? 'DANFSe v2.0 (Modelo NF 124 TJ)' : 'DANFE'} ({ano}) • Total vNFTot: <strong>{fmtBrl(tots.v_nftot)}</strong>
+                    </p>
                   </div>
                   <button type="button" onClick={() => handleDownloadPdf('espelho')} className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-teal-600 text-white hover:bg-teal-700 cursor-pointer">
-                    <Download className="w-3.5 h-3.5" /> Baixar Espelho DANFE em PDF
+                    <Download className="w-3.5 h-3.5" /> Baixar Espelho {isDanfse ? 'DANFSe' : 'DANFE'} em PDF
                   </button>
                 </div>
 
-                {/* Quadro DANFE Simulado */}
+                {isDanfse ? (
+                  <div className="border border-slate-400 dark:border-slate-600 rounded bg-white text-slate-900 p-3 space-y-2 text-[11px]">
+                    {/* Cabeçalho DANFSe v2.0 */}
+                    <div className="border border-slate-800">
+                      <div className="grid grid-cols-1 md:grid-cols-12 border-b border-slate-800">
+                        <div className="md:col-span-4 p-2 flex items-center gap-2 border-b md:border-b-0 md:border-r border-slate-800">
+                          <span className="text-2xl font-black text-emerald-700 tracking-tight">NFSe</span>
+                          <span className="text-[10px] leading-tight text-slate-600">Nota Fiscal de<br />Serviço eletrônica</span>
+                        </div>
+                        <div className="md:col-span-4 p-2 text-center border-b md:border-b-0 md:border-r border-slate-800">
+                          <div className="font-extrabold text-sm">DANFSe v2.0</div>
+                          <div className="text-[10px] font-semibold">Documento Auxiliar da NFS-e</div>
+                        </div>
+                        <div className="md:col-span-4 p-2 text-[10px]">
+                          <div><strong>Município:</strong> {emit.municipio || 'Cuiabá'} - {emit.uf || 'MT'}</div>
+                          <div>Ambiente: Homologação ({ano})</div>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-2 md:grid-cols-4 border-b border-slate-300 divide-x divide-slate-300">
+                        <div className="p-1.5"><span className="block text-[9px] text-slate-500">NÚMERO DA NFS-e</span><strong>{df.numero_nfse || '124'}</strong></div>
+                        <div className="p-1.5"><span className="block text-[9px] text-slate-500">COMPETÊNCIA</span><strong>{df.competencia || esp.data_emissao_simulada}</strong></div>
+                        <div className="p-1.5"><span className="block text-[9px] text-slate-500">NÚMERO / SÉRIE DPS</span><strong>{df.numero_dps || '11516'} / {df.serie_dps || '900'}</strong></div>
+                        <div className="p-1.5"><span className="block text-[9px] text-slate-500">SITUAÇÃO / FINALIDADE</span><strong>Gerada • Regular</strong></div>
+                      </div>
+                    </div>
+
+                    {/* Prestador e Tomador */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                      <div className="border border-slate-800 p-2 bg-slate-50 space-y-1">
+                        <div className="text-[10px] font-bold uppercase border-b border-slate-300 pb-0.5">Prestador / Fornecedor</div>
+                        <div><strong>{emit.razao_social || 'Empresa Emitente'}</strong></div>
+                        <div className="text-[10px]">CNPJ: {emit.cnpj || '-'} • {emit.municipio || 'Cuiabá'} / {emit.uf || 'MT'}</div>
+                      </div>
+                      <div className="border border-slate-800 p-2 bg-slate-50 space-y-1">
+                        <div className="text-[10px] font-bold uppercase border-b border-slate-300 pb-0.5">Tomador / Adquirente</div>
+                        <div><strong>{cli.razao_social || 'Cliente Homologação'}</strong></div>
+                        <div className="text-[10px]">CNPJ/CPF: {cli.cnpj || '-'} • {cli.municipio || cli.uf || '-'} ({cli.tipo || 'PRIVADO'})</div>
+                      </div>
+                    </div>
+
+                    {/* Serviço Prestado / Locação */}
+                    <div className="border border-slate-800">
+                      <div className="bg-slate-100 px-2 py-1 font-bold text-[10px] uppercase border-b border-slate-800">
+                        {hasServico ? 'Serviço Prestado' : 'Locação de Bens Móveis / Comodato'}
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-3 border-b border-slate-300 divide-y md:divide-y-0 md:divide-x divide-slate-300">
+                        <div className="p-1.5"><span className="block text-[9px] text-slate-500">Código Tributação Nacional/Municipal</span><strong>{df.codigo_tributacao || '01.07.01 / -'}</strong></div>
+                        <div className="p-1.5"><span className="block text-[9px] text-slate-500">Código da NBS</span><strong className="font-mono">{df.nbs || '—'}</strong></div>
+                        <div className="p-1.5"><span className="block text-[9px] text-slate-500">Local da Prestação</span><strong>{cli.municipio || '-'} / {cli.uf || '-'}</strong></div>
+                      </div>
+                      <div className="p-2 space-y-0.5 text-[10px]">
+                        {(esp.itens || []).map((it: any) => (
+                          <div key={it.ordem}>
+                            <strong>ITEM {it.ordem}:</strong> {it.descricao} | QTD: {it.quantidade} | VLRUNIT: {fmtBrl(it.valor_unitario)} | TOTAL: {fmtBrl(it.valor_total)}
+                          </div>
+                        ))}
+                        <div className="font-bold pt-1">VALOR TOTAL: {fmtBrl(recBruta)}</div>
+                      </div>
+                    </div>
+
+                    {/* Tributação Municipal (ISSQN) + Federal */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                      <div className="border border-slate-800">
+                        <div className="bg-slate-100 px-2 py-1 font-bold text-[10px] uppercase border-b border-slate-800">Tributação Municipal (ISSQN)</div>
+                        <div className="grid grid-cols-2 gap-1.5 p-2">
+                          <div><span className="block text-[9px] text-slate-500">Tipo Tributação</span><strong>{df.tipo_tributacao_issqn || 'Operação Tributável'}</strong></div>
+                          <div><span className="block text-[9px] text-slate-500">Retenção ISSQN</span><strong>{df.retencao_issqn || 'Não Retido'}</strong></div>
+                          <div><span className="block text-[9px] text-slate-500">BC ISSQN</span><strong>{fmtBrl(df.bc_issqn || 0)}</strong></div>
+                          <div><span className="block text-[9px] text-slate-500">Alíquota / ISSQN Apurado</span><strong>{fmtPct(df.aliq_issqn_perc || 0)} / {fmtBrl(df.issqn_apurado || 0)}</strong></div>
+                        </div>
+                      </div>
+                      <div className="border border-slate-800">
+                        <div className="bg-slate-100 px-2 py-1 font-bold text-[10px] uppercase border-b border-slate-800">Tributação Federal (Exceto CBS)</div>
+                        <div className="grid grid-cols-2 gap-1.5 p-2">
+                          <div><span className="block text-[9px] text-slate-500">PIS - Débito Próprio</span><strong>{fmtBrl(df.pis_proprio || 0)}</strong></div>
+                          <div><span className="block text-[9px] text-slate-500">COFINS - Débito Próprio</span><strong>{fmtBrl(df.cofins_proprio || 0)}</strong></div>
+                          <div><span className="block text-[9px] text-slate-500">IRRF Retido</span><strong>{fmtBrl(df.irrf_retido || 0)}</strong></div>
+                          <div><span className="block text-[9px] text-slate-500">Contrib. Sociais Retidas</span><strong>Não Retidos</strong></div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Tributação IBS/CBS */}
+                    <div className="border border-slate-800">
+                      <div className="bg-teal-50 px-2 py-1 font-bold text-[10px] uppercase border-b border-slate-800 text-teal-900">Tributação IBS / CBS ({ano})</div>
+                      <div className="grid grid-cols-2 md:grid-cols-4 divide-y md:divide-y-0 md:divide-x divide-slate-300 border-b border-slate-300">
+                        <div className="p-1.5"><span className="block text-[9px] text-slate-500">CST / cClassTrib</span><strong className="font-mono">{df.cst_cclasstrib || '000 / 000001'}</strong></div>
+                        <div className="p-1.5"><span className="block text-[9px] text-slate-500">Exclusões da BC</span><strong>{fmtBrl(df.exclusoes_bc_ibscbs || 0)}</strong></div>
+                        <div className="p-1.5"><span className="block text-[9px] text-slate-500">BC Após Exclusões</span><strong>{fmtBrl(df.bc_apos_exclusoes || 0)}</strong></div>
+                        <div className="p-1.5"><span className="block text-[9px] text-slate-500">Red. Gov. (Art. 472)</span><strong>{Number(df.redutor_gov_perc || 0) > 0 ? fmtPct(df.redutor_gov_perc) : '—'}</strong></div>
+                      </div>
+                      <div className="grid grid-cols-2 md:grid-cols-4 divide-y md:divide-y-0 md:divide-x divide-slate-300">
+                        <div className="p-1.5"><span className="block text-[9px] text-slate-500">IBS Estadual ({fmtPct(df.aliq_ibs_uf_efetiva || 0)})</span><strong>{fmtBrl(tots.ibs_uf_debito)}</strong></div>
+                        <div className="p-1.5"><span className="block text-[9px] text-slate-500">IBS Municipal ({fmtPct(df.aliq_ibs_mun_efetiva || 0)})</span><strong>{fmtBrl(tots.ibs_mun_debito)}</strong></div>
+                        <div className="p-1.5"><span className="block text-[9px] text-slate-500">Valor Total IBS</span><strong>{fmtBrl(tots.ibs_debito)}</strong></div>
+                        <div className="p-1.5"><span className="block text-[9px] text-slate-500">CBS Efetiva ({fmtPct(df.aliq_cbs_efetiva || 0)})</span><strong>{fmtBrl(tots.cbs_debito)}</strong></div>
+                      </div>
+                    </div>
+
+                    {/* Valor Total da NFS-e */}
+                    <div className="grid grid-cols-2 md:grid-cols-5 border border-slate-800 divide-y md:divide-y-0 md:divide-x divide-slate-800 bg-slate-50">
+                      <div className="p-1.5"><span className="block text-[9px] text-slate-500">Valor Operação</span><strong>{fmtBrl(recBruta)}</strong></div>
+                      <div className="p-1.5"><span className="block text-[9px] text-slate-500">Total Retenções</span><strong>{fmtBrl(df.total_retencoes || 0)}</strong></div>
+                      <div className="p-1.5"><span className="block text-[9px] text-slate-500">Valor Líquido NFS-e</span><strong>{fmtBrl(df.valor_liquido_nfse ?? recBruta)}</strong></div>
+                      <div className="p-1.5"><span className="block text-[9px] text-slate-500">Total IBS/CBS</span><strong>{fmtBrl(df.total_ibscbs || 0)}</strong></div>
+                      <div className="p-1.5 bg-teal-50"><span className="block text-[9px] text-teal-900 font-bold">Líquido + IBS/CBS</span><strong className="text-xs">{fmtBrl(df.valor_liquido_mais_ibscbs ?? tots.v_nftot)}</strong></div>
+                    </div>
+                  </div>
+                ) : (
                 <div className="border border-slate-400 dark:border-slate-600 rounded bg-white text-slate-900 p-3 space-y-2 text-[11px]">
                   <div className="grid grid-cols-1 md:grid-cols-12 border border-slate-800">
                     <div className="md:col-span-5 p-2 border-b md:border-b-0 md:border-r border-slate-800">
@@ -2696,6 +2812,7 @@ const HomologationLabPage: React.FC = () => {
                     </table>
                   </div>
                 </div>
+                )}
 
                 {/* Relatório Sintético de Valores e % */}
                 <div className="border border-border-subtle rounded-xl p-4 bg-bg-deep/30 space-y-3">

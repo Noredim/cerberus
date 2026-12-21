@@ -1,5 +1,6 @@
 import uuid
-from sqlalchemy import Column, String, Boolean, ForeignKey, Enum
+from sqlalchemy import Column, String, Boolean, ForeignKey, Enum, DateTime
+from sqlalchemy.sql import func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 from src.core.base import Base
@@ -14,6 +15,7 @@ class UserRoleEnum(enum.Enum):
     DIRETORIA = "DIRETORIA"
     FISCAL = "FISCAL"
     MARKETING = "MARKETING"
+    HOMOLOGACAO = "HOMOLOGACAO"
 
 
 class UserRole(Base):
@@ -52,6 +54,23 @@ class User(Base):
 
     roles = relationship("UserRole", back_populates="user", cascade="all, delete-orphan")
     companies = relationship("UserCompany", back_populates="user", cascade="all, delete-orphan")
+
+
+class UserInvite(Base):
+    __tablename__ = "user_invites"
+
+    id = Column(String, primary_key=True, default=generate_uuid)
+    tenant_id = Column(String, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)
+    company_id = Column(UUID(as_uuid=True), ForeignKey("companies.id", ondelete="SET NULL"), nullable=True)
+    email = Column(String, index=True, nullable=False)
+    name = Column(String, nullable=True)
+    role = Column(String, nullable=False, default="HOMOLOGACAO")
+    token_hash = Column(String, unique=True, nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    used_at = Column(DateTime(timezone=True), nullable=True)
+    created_by = Column(String, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
 
 from src.modules.companies.models import Company  # noqa: F401
 

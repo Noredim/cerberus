@@ -69,3 +69,107 @@ def register(payload: UserLogin, tenant_id: str, db: Session = Depends(get_db)):
     db.commit()
     return {"message": "User registered successfully"}
 
+
+@router.get("/invite-info")
+def get_invite_info(token: str, db: Session = Depends(get_db)):
+    import hashlib
+    from datetime import datetime, timezone
+    from src.modules.users.models import UserInvite
+
+    token_hash = hashlib.sha256(token.strip().encode("utf-8")).hexdigest()
+    invite = db.query(UserInvite).filter(UserInvite.token_hash == token_hash).first()
+    if not invite:
+        raise HTTPException(status_code=404, detail="Convite inválido ou não encontrado.")
+    if invite.used_at is not None:
+        raise HTTPException(status_code=410, detail="Este link de convite já foi utilizado.")
+    if invite.expires_at < datetime.now(timezone.utc):
+        raise HTTPException(status_code=410, detail="Este link de convite expirou.")
+
+    suggested_name = invite.name or invite.email.split("@")[0].replace(".", " ").title()
+    return {
+        "valid": True,
+        "email": invite.email,
+        "suggested_name": suggested_name,
+        "role": invite.role,
+    }
+
+
+@router.post("/accept-invite")
+def accept_invite(payload: dict, db: Session = Depends(get_db)):
+    import hashlib
+    from datetime import datetime, timezone
+    from src.modules.users.models import UserInvite, UserRole, UserRoleEnum, UserCompany
+
+    token = str(payload.get("token") or "").strip()
+    name = str(payload.get("name") or "").strip()
+    password = str(payload.get("password") or "")
+    confirm_password = str(payload.get("confirm_password") or "")
+
+    if not token:
+        raise HTTPException(status_code=400, detail="Token ausente.")
+    if len(password) < 6:
+        raise HTTPException(status_code=400, detail="A senha deve ter no mínimo 6 caracteres.")
+    if password != confirm_password:
+        raise HTTPException(status_code=400, detail="As senhas não conferem.")
+
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    invite = db.query(UserInvite).filter(UserInvite.token_hash == token_hash).first()
+    if not invite:
+        raise HTTPException(status_code=404, detail="Convite inválido ou não encontrado.")
+    if invite.used_at is not None:
+        raise HTTPException(status_code=410, detail="Este link de convite já foi utilizado.")
+    if invite.expires_at < datetime.now(timezone.utc):
+        raise HTTPException(status_code=410, detail="Este link de convite expirou.")
+
+    target_role = UserRoleEnum[invite.role] if invite.role in UserRoleEnum.__members__ else UserRoleEnum.HOMOLOGACAO
+    user = db.query(User).filter(User.email == invite.email).first()
+    hashed = get_password_hash(password)
+    final_name = name or invite.name or invite.email.split("@")[0].replace(".", " ").title()
+
+    if not user:
+        user = User(
+            tenant_id=invite.tenant_id,
+            name=final_name,
+            email=invite.email,
+            password_hash=hashed,
+            is_active=True,
+        )
+        db.add(user)
+        db.flush()
+    else:
+        user.password_hash = hashed
+        user.is_active = True
+        if name:
+            user.name = final_name
+
+    has_role = db.query(UserRole).filter(UserRole.user_id == user.id, UserRole.role == target_role).first()
+    if not has_role:
+        db.add(UserRole(user_id=user.id, role=target_role))
+
+    if invite.company_id:
+        has_comp = db.query(UserCompany).filter(
+            UserCompany.user_id == user.id, UserCompany.company_id == invite.company_id
+        ).first()
+        if not has_comp:
+            has_any_comp = db.query(UserCompany).filter(UserCompany.user_id == user.id).first()
+            db.add(UserCompany(
+                user_id=user.id,
+                company_id=invite.company_id,
+                is_default=(has_any_comp is None),
+            ))
+
+    invite.used_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(user)
+
+    roles = [r.role.name for r in user.roles]
+    access_token = create_access_token(
+        data={"user_id": user.id, "tenant_id": user.tenant_id, "roles": roles}
+    )
+    return {
+        "access_token": access_token,
+        "token_type": "bearer",
+        "email": user.email,
+        "roles": roles,
+    }
+

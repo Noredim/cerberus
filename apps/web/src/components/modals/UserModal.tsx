@@ -15,7 +15,8 @@ const ROLES = [
     { value: 'ENGENHARIA_PRECO', label: 'Engenharia de Preços' },
     { value: 'DIRETORIA', label: 'Diretoria' },
     { value: 'FISCAL', label: 'Fiscal' },
-    { value: 'MARKETING', label: 'Marketing' }
+    { value: 'MARKETING', label: 'Marketing' },
+    { value: 'HOMOLOGACAO', label: 'Homologação 2027' }
 ];
 
 const UserModal: React.FC<UserModalProps> = ({ isOpen, onClose, userData, onSuccess }) => {

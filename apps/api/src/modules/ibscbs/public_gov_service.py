@@ -56,7 +56,7 @@ def evaluate_public_contract(db: Session, tenant_id: str, payload: Dict[str, Any
         just_red = "Emitente no Simples DAS / MEI (exceção do parágrafo único do art. 472)."
     else:
         elegivel_redutor = True
-        just_red = "Elegível ao redutor de 39,7% na CBS (Resolução SF nº 61/2026)."
+        just_red = "Elegível ao redutor uniforme de 39,7% na CBS e no IBS (art. 472 LC 214/2025 / Resolução SF nº 61/2026)."
 
     # 2. Elegibilidade à Destinação Especial (arts. 372 e 473) — avaliada em separado
     if is_intermediario or presencial_e_dispensada or not ente_publico_valido or ano <= 2026:

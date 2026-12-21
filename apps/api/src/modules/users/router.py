@@ -480,3 +480,104 @@ def _emit_user_event(
         import logging
         logging.getLogger(__name__).error(f"[Messaging] Error emitting user event: {e}")
 
+
+from pydantic import BaseModel, EmailStr
+from typing import Optional
+from uuid import UUID
+
+
+class HomologacaoInviteRequest(BaseModel):
+    emails: List[EmailStr]
+    company_id: Optional[UUID] = None
+    base_url: Optional[str] = None
+
+
+@router.post("/invite-homologacao")
+def invite_users_homologacao(
+    payload: HomologacaoInviteRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    import hashlib
+    import secrets
+    from datetime import datetime, timedelta, timezone
+    from src.modules.users.models import UserInvite
+    from src.modules.companies.models import Company
+    from src.modules.messaging.models import SmtpConfig
+    from src.modules.messaging.service import _send_smtp_email
+
+    user_roles = [r.role.name for r in current_user.roles]
+    if "ADMIN" not in user_roles:
+        raise HTTPException(status_code=403, detail="Apenas administradores podem enviar convites.")
+
+    smtp_cfg = (
+        db.query(SmtpConfig)
+        .filter(SmtpConfig.tenant_id == current_user.tenant_id, SmtpConfig.is_active == True)
+        .first()
+    )
+    if not smtp_cfg:
+        raise HTTPException(status_code=400, detail="Nenhuma configuração SMTP ativa encontrada para este tenant.")
+
+    comp_id = payload.company_id
+    if not comp_id:
+        comp = db.query(Company).filter(Company.tenant_id == current_user.tenant_id).first()
+        comp_id = comp.id if comp else None
+
+    base_url = (payload.base_url or "https://cerberus.warslab.com.br").rstrip("/")
+    results = []
+    seen = set()
+
+    for raw_email in payload.emails:
+        email = str(raw_email).strip().lower()
+        if not email or email in seen:
+            continue
+        seen.add(email)
+
+        raw_token = secrets.token_urlsafe(32)
+        token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+        expires_at = datetime.now(timezone.utc) + timedelta(days=7)
+
+        invite = UserInvite(
+            tenant_id=current_user.tenant_id,
+            company_id=comp_id,
+            email=email,
+            role="HOMOLOGACAO",
+            token_hash=token_hash,
+            expires_at=expires_at,
+            created_by=current_user.email,
+        )
+        db.add(invite)
+        db.flush()
+
+        link = f"{base_url}/primeiro-acesso?token={raw_token}"
+        subject = "Cerberus — Convite de Acesso ao Ambiente de Homologação 2027"
+        body_html = f"""
+        <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #1e293b; line-height: 1.5;">
+          <div style="background: #0f766e; color: #ffffff; padding: 18px 24px; border-radius: 8px 8px 0 0;">
+            <h2 style="margin: 0; font-size: 18px;">Cerberus — Homologação Contábil &amp; Fiscal 2027</h2>
+          </div>
+          <div style="border: 1px solid #cbd5e1; border-top: 0; padding: 24px; border-radius: 0 0 8px 8px; background: #ffffff;">
+            <p>Olá,</p>
+            <p>Você foi convidado(a) para acessar o ambiente de <strong>Homologação 2027 (Reforma Tributária CBS/IBS)</strong> do sistema Cerberus.</p>
+            <p>Este link é de <strong>uso único</strong> e válido por 7 dias. Ao acessá-lo, você cadastrará seu nome e sua senha inicial de acesso:</p>
+            <p style="margin: 24px 0; text-align: center;">
+              <a href="{link}" style="background: #0f766e; color: #ffffff; padding: 12px 24px; border-radius: 6px; text-decoration: none; font-weight: bold; display: inline-block;">
+                Cadastrar Minha Senha de Acesso
+              </a>
+            </p>
+            <p style="font-size: 12px; color: #64748b;">Caso o botão não funcione, copie e cole o link abaixo no navegador:<br/>
+            <span style="word-break: break-all;">{link}</span></p>
+            <hr style="border: 0; border-top: 1px solid #e2e8f0; margin: 20px 0;" />
+            <p style="font-size: 12px; color: #64748b; margin: 0;">Após definir sua senha, você será direcionado(a) diretamente para <strong>Fiscal &gt; Homologação 2027</strong>.</p>
+          </div>
+        </div>
+        """
+        try:
+            _send_smtp_email(smtp_cfg, email, subject, body_html)
+            results.append({"email": email, "status": "sent", "link": link})
+        except Exception as exc:
+            results.append({"email": email, "status": "error", "detail": str(exc), "link": link})
+
+    db.commit()
+    return {"total": len(results), "results": results}
+

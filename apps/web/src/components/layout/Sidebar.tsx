@@ -32,12 +32,16 @@ const Sidebar: React.FC<SidebarProps> = ({ isOpen, toggle }) => {
     const isEngenhariaPreco = user?.roles?.includes('ENGENHARIA_PRECO') && !user?.roles?.includes('ADMIN');
     const isFiscal = user?.roles?.includes('FISCAL') && !user?.roles?.includes('ADMIN');
     const isMarketing = user?.roles?.includes('MARKETING') && !user?.roles?.includes('ADMIN');
+    const isHomologacao = user?.roles?.includes('HOMOLOGACAO') && !user?.roles?.includes('ADMIN') && !user?.roles?.includes('FISCAL');
     const isAnalistaCadastro = Boolean(user?.is_analista_cadastro);
 
     const [expandedMenus, setExpandedMenus] = useState<Record<string, boolean>>(() => {
         const initial: Record<string, boolean> = {};
         if (isMarketing || window.location.pathname.startsWith('/marketing')) {
             initial['Marketing'] = true;
+        }
+        if (isHomologacao || window.location.pathname.startsWith('/fiscal')) {
+            initial['Fiscal'] = true;
         }
         return initial;
     });
@@ -204,6 +208,19 @@ const Sidebar: React.FC<SidebarProps> = ({ isOpen, toggle }) => {
                 })
                 .filter((item): item is NonNullable<typeof item> => item !== null && (!item.subItems || item.subItems.length > 0));
         }
+        if (isHomologacao) {
+            return rawMenuItems
+                .map(item => {
+                    if (item.label === 'Fiscal') {
+                        return {
+                            ...item,
+                            subItems: item.subItems?.filter(sub => sub.label === 'Homologação 2027')
+                        };
+                    }
+                    return null;
+                })
+                .filter((item): item is NonNullable<typeof item> => item !== null && (!item.subItems || item.subItems.length > 0));
+        }
         if (isMarketing) {
             return rawMenuItems
                 .map(item => {
@@ -219,7 +236,7 @@ const Sidebar: React.FC<SidebarProps> = ({ isOpen, toggle }) => {
                 .filter((item): item is NonNullable<typeof item> => item !== null && (!item.subItems || item.subItems.length > 0));
         }
         return rawMenuItems;
-    }, [isEngenhariaPreco, isFiscal, isMarketing, isAnalistaCadastro]);
+    }, [isEngenhariaPreco, isFiscal, isHomologacao, isMarketing, isAnalistaCadastro]);
 
     return (
         <motion.aside

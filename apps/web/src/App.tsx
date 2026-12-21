@@ -8,6 +8,7 @@ const Shell = lazy(() => import('./components/layout/Shell'));
 
 // Lazy-loaded routes for code-splitting
 const Login = lazy(() => import('./modules/auth/Login'));
+const AcceptInvitePage = lazy(() => import('./modules/auth/AcceptInvitePage'));
 const SelectCompany = lazy(() => import('./modules/auth/SelectCompany'));
 const PublicLandingPage = lazy(() => import('./modules/marketing/public/PublicLandingPage').then(m => ({ default: m.PublicLandingPage })));
 const PublicCustomerOnboardingPage = lazy(() => import('./modules/express_sales/public/PublicCustomerOnboardingPage').then(m => ({ default: m.PublicCustomerOnboardingPage })));
@@ -247,6 +248,31 @@ const ProtectedRoute = () => {
       }
   }
 
+  // Se o usuário tem o perfil HOMOLOGACAO (sem ADMIN ou FISCAL), restringir apenas a Fiscal > Homologação 2027
+  const isHomologacao = user?.roles?.includes('HOMOLOGACAO') && !user?.roles?.includes('ADMIN') && !user?.roles?.includes('FISCAL');
+  if (isHomologacao) {
+      if (path === '/') {
+          return <Navigate to="/fiscal/homologacao" replace />;
+      }
+      const allowedPaths = ['/fiscal/homologacao'];
+      const isAllowed = allowedPaths.some(allowed => path === allowed || path.startsWith(allowed + '/'));
+      if (!isAllowed) {
+          return (
+             <div className="min-h-screen bg-bg-deep flex items-center justify-center p-4 text-center">
+                 <div className="bg-bg-surface p-8 rounded-lg border border-border-subtle max-w-md">
+                     <div className="bg-brand-danger/10 p-3 rounded-full mb-4 mx-auto w-fit">
+                         <ServerOff className="w-8 h-8 text-brand-danger" />
+                     </div>
+                     <h2 className="text-xl font-bold text-text-primary mb-2">Acesso Restrito</h2>
+                     <p className="text-sm text-text-muted">
+                         Seu perfil possui acesso exclusivo à tela de Homologação 2027 (Fiscal &gt; Homologação 2027).
+                     </p>
+                 </div>
+             </div>
+          );
+      }
+  }
+
   // Se o usuário tem o perfil MARKETING, restringir apenas ao módulo marketing
   const isMarketing = user?.roles?.includes('MARKETING') && !user?.roles?.includes('ADMIN');
   if (isMarketing) {
@@ -296,6 +322,7 @@ function App() {
         <Suspense fallback={<PageLoadingFallback />}>
           <Routes>
             <Route path="/login" element={<Login />} />
+            <Route path="/primeiro-acesso" element={<AcceptInvitePage />} />
             <Route path="/lp/:slug" element={<PublicLandingPage />} />
             <Route path="/ficha-cadastral/:token" element={<PublicCustomerOnboardingPage />} />
             <Route path="/integrations/google/callback" element={<GoogleCallback />} />

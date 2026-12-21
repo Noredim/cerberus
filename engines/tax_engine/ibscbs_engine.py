@@ -319,8 +319,8 @@ def calcular_item_ibscbs(
     red_gov_cbs = _d(inp.redutor_gov_cbs_perc)
 
     aliq_efetiva_cbs = _r6(aliq_cbs_apl * (Decimal("1") - red_cbs / CEM) * (Decimal("1") - red_gov_cbs / CEM))
-    aliq_efetiva_ibs_uf = _r6(aliq_ibs_uf_apl * (Decimal("1") - red_ibs / CEM))
-    aliq_efetiva_ibs_mun = _r6(aliq_ibs_mun_apl * (Decimal("1") - red_ibs / CEM))
+    aliq_efetiva_ibs_uf = _r6(aliq_ibs_uf_apl * (Decimal("1") - red_ibs / CEM) * (Decimal("1") - red_gov_cbs / CEM))
+    aliq_efetiva_ibs_mun = _r6(aliq_ibs_mun_apl * (Decimal("1") - red_ibs / CEM) * (Decimal("1") - red_gov_cbs / CEM))
 
     # 3. Valores por componente
     valor_cbs = _r2(base_calculo * (aliq_efetiva_cbs / CEM))

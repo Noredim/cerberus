@@ -644,6 +644,7 @@ def _compute_purchase_waterfall(
     item: Dict[str, Any],
     sup_info: Dict[str, Any],
     regime_forn: str,
+    permite_cred_pis_cofins: bool = False,
 ) -> Dict[str, Any]:
     qtd = _f(item.get("quantidade")) or 1.0
     c_unit = _f(item.get("custo_unitario"))
@@ -713,8 +714,8 @@ def _compute_purchase_waterfall(
         else ("SIMPLES_DAS" if (natureza == "SERVICO" and origem_custo_srv == "TERCEIRO_SIMPLES") else regime_forn)
     )
 
-    cred_pis = _r2(c_mercadoria * 0.0165) if (not is_folha_propria and pis_cofins_vigente > 0 and eff_regime_entrada == "REGULAR") else 0.0
-    cred_cofins = _r2(c_mercadoria * 0.0760) if (not is_folha_propria and pis_cofins_vigente > 0 and eff_regime_entrada == "REGULAR") else 0.0
+    cred_pis = _r2(c_mercadoria * 0.0165) if (permite_cred_pis_cofins and not is_folha_propria and pis_cofins_vigente > 0 and eff_regime_entrada == "REGULAR") else 0.0
+    cred_cofins = _r2(c_mercadoria * 0.0760) if (permite_cred_pis_cofins and not is_folha_propria and pis_cofins_vigente > 0 and eff_regime_entrada == "REGULAR") else 0.0
 
     # CBS / IBS entrada (por fora sobre mercadoria + frete)
     calc_entrada = calculate_single_item(
@@ -884,7 +885,15 @@ def _simulate_for_year(
     dt = date(ano, 1, 15)
     rates = load_calendar_rates(db, tenant_id, dt)
     fator_icms_iss = float(rates.fator_transicao_icms_iss)
-    pis_cofins_vigente = 0.0 if ano >= 2027 else 0.0925
+    if ano >= 2027 or regime_empresa == "SIMPLES_NACIONAL":
+        pis_rate, cofins_rate = 0.0, 0.0
+    elif regime_empresa == "LUCRO_REAL":
+        pis_rate, cofins_rate = 0.0165, 0.0760
+    else:
+        # LUCRO_PRESUMIDO: PIS/COFINS cumulativo (3,65%), sem crédito na entrada
+        pis_rate, cofins_rate = 0.0065, 0.0300
+    pis_cofins_vigente = pis_rate + cofins_rate
+    permite_cred_pis_cofins = (regime_empresa == "LUCRO_REAL" and ano < 2027)
 
     uf_origem = (company.state.sigla if company and company.state else "MT").upper()
     mun_origem = (
@@ -963,7 +972,8 @@ def _simulate_for_year(
 
         compra = _compute_purchase_waterfall(
             db, tenant_id, dt, ano, fator_icms_iss, pis_cofins_vigente,
-            uf_origem, mun_origem, item, sup_info, regime_forn
+            uf_origem, mun_origem, item, sup_info, regime_forn,
+            permite_cred_pis_cofins=permite_cred_pis_cofins,
         )
 
         # Aliquotas de saida por dentro
@@ -1025,8 +1035,8 @@ def _simulate_for_year(
         bc_icms_saida = _r2(v_total * bit_fator_base) if aliq_icms_saida > 0 else 0.0
         icms_val = _r2(bc_icms_saida * (aliq_icms_saida / 100.0) * fator_icms_iss) if aliq_icms_saida > 0 else 0.0
         iss_val = _r2(v_total * iss_efetiva_frac) if aliq_iss_saida > 0 else 0.0
-        pis_val = _r2(v_total * (0.0165 if pis_cofins_vigente > 0 else 0.0))
-        cofins_val = _r2(v_total * (0.0760 if pis_cofins_vigente > 0 else 0.0))
+        pis_val = _r2(v_total * pis_rate)
+        cofins_val = _r2(v_total * cofins_rate)
         difal_saida_val = _r2(v_total * difal_saida_frac)
 
         rec_liq_item = _r2(v_total - icms_val - iss_val - pis_val - cofins_val - difal_saida_val)
@@ -1104,7 +1114,7 @@ def _simulate_for_year(
             {"etapa": "4. DIFAL na Saída (Não Contribuinte)", "formula": "Venda × (Intra - Inter)" if difal_saida_val > 0 else "Não aplicável", "base": v_total if difal_saida_val > 0 else 0.0, "aliquota": _r2(difal_saida_frac * 100.0), "valor": difal_saida_val, "natureza_trib": "Por Dentro" if difal_saida_val > 0 else "Não Aplicável"},
             {"etapa": "5. (+) IPI / Imposto Seletivo Saída", "formula": "Venda × % IPI", "base": v_total if aliq_ipi_saida > 0 else 0.0, "aliquota": aliq_ipi_saida, "valor": ipi_saida_val, "natureza_trib": "Por Fora" if ipi_saida_val > 0 else "Não Aplicável"},
             {"etapa": "6. ISS na Saída (Serviços)", "formula": f"Serviço × % ISS × {fator_icms_iss*100:.0f}%" if aliq_iss_saida > 0 else "Não aplicável", "base": v_total if aliq_iss_saida > 0 else 0.0, "aliquota": _r2(aliq_iss_saida * fator_icms_iss), "valor": iss_val, "natureza_trib": "Por Dentro" if iss_val > 0 else "Não Aplicável"},
-            {"etapa": "7. PIS / COFINS na Saída", "formula": "Venda × (1,65% + 7,60%)" if pis_cofins_vigente > 0 else f"Extintos em {ano}", "base": v_total if pis_cofins_vigente > 0 else 0.0, "aliquota": 9.25 if pis_cofins_vigente > 0 else 0.0, "valor": _r2(pis_val + cofins_val), "natureza_trib": "Por Dentro" if pis_cofins_vigente > 0 else "Extinto"},
+            {"etapa": "7. PIS / COFINS na Saída", "formula": f"Venda × ({pis_rate*100:.2f}% + {cofins_rate*100:.2f}%)" if pis_cofins_vigente > 0 else f"Extintos em {ano}", "base": v_total if pis_cofins_vigente > 0 else 0.0, "aliquota": round(pis_cofins_vigente * 100.0, 2) if pis_cofins_vigente > 0 else 0.0, "valor": _r2(pis_val + cofins_val), "natureza_trib": "Por Dentro" if pis_cofins_vigente > 0 else "Extinto"},
             {"etapa": "8. (+) CBS na Saída (Por Fora)", "formula": "Base Líq. × % CBS Efetiva", "base": v_bc_ibscbs, "aliquota": aliq_cbs_s, "valor": _r2(cbs_deb), "natureza_trib": "Por Fora (vNFTot)"},
             {"etapa": "9. (+) IBS Estadual (UF) na Saída", "formula": "Base Líq. × % IBS UF", "base": v_bc_ibscbs, "aliquota": aliq_ibs_uf_s, "valor": _r2(ibs_uf_deb), "natureza_trib": "Por Fora (vNFTot)"},
             {"etapa": "10. (+) IBS Municipal na Saída", "formula": "Base Líq. × % IBS Mun", "base": v_bc_ibscbs, "aliquota": aliq_ibs_mun_s, "valor": _r2(ibs_mun_deb), "natureza_trib": "Por Fora (vNFTot)"},
@@ -1429,6 +1439,22 @@ def run_homologation_simulation(
                 if not cliente_enriched.get("municipio") and getattr(cust_obj, "city", None):
                     cliente_enriched["municipio"] = cust_obj.city.nome
 
+    espelho_itens = sim_ano["espelho_itens"]
+    is_danfse = bool(espelho_itens) and all(it.get("natureza") in ("SERVICO", "LOCACAO") for it in espelho_itens)
+    has_servico = any(it.get("natureza") == "SERVICO" for it in espelho_itens)
+    pis_prop = _r2(tots["pis_cofins_debito"] * (0.0065 / 0.0365 if regime_empresa == "LUCRO_PRESUMIDO" else 0.0165 / 0.0925)) if tots["pis_cofins_debito"] > 0 else 0.0
+    cofins_prop = _r2(tots["pis_cofins_debito"] - pis_prop) if tots["pis_cofins_debito"] > 0 else 0.0
+    exclusoes_ibscbs = _r2(tots["iss_debito"] + tots["pis_cofins_debito"])
+    bc_apos_exc = _r2(sum(it.get("base_ibscbs", 0) for it in espelho_itens))
+    red_gov = _f(sim_ano["gov_eval"].get("p_redutor_cbs")) if sim_ano.get("gov_eval") else 0.0
+    iss_retido = bool(has_servico and str(cliente_enriched.get("tipo") or "").upper() == "PUBLICO" and tots["iss_debito"] > 0)
+    tot_retencoes = _r2(tots["iss_debito"] if iss_retido else 0.0)
+    v_liq_nfse = _r2(tots["receita_bruta"] - tot_retencoes)
+    tot_ibscbs = _r2(tots["cbs_debito"] + tots["ibs_debito"])
+    v_liq_mais_ibscbs = _r2(v_liq_nfse + tot_ibscbs)
+    cal_rates = sim_ano["aliquotas_calendario"]
+    first_item = espelho_itens[0] if espelho_itens else {}
+
     return {
         "ano_selecionado": ano,
         "usar_margem_alvo": usar_margem_alvo,
@@ -1443,11 +1469,46 @@ def run_homologation_simulation(
         "cliente": cliente_enriched,
         "oportunidade": payload.get("oportunidade"),
         "espelho_nota": {
-            "titulo": "ESPELHO DA NOTA FISCAL — AMBIENTE DE HOMOLOGAÇÃO (SEM VALOR FISCAL)",
+            "titulo": (
+                "ESPELHO NFS-e / DANFSe v2.0 — AMBIENTE DE HOMOLOGAÇÃO (SEM VALOR FISCAL)"
+                if is_danfse
+                else "ESPELHO DA NOTA FISCAL — AMBIENTE DE HOMOLOGAÇÃO (SEM VALOR FISCAL)"
+            ),
+            "modelo_documento": "DANFSE" if is_danfse else "DANFE",
             "data_emissao_simulada": f"15/01/{ano}",
-            "serie": "HOMOLOG",
-            "itens": sim_ano["espelho_itens"],
+            "serie": "900" if is_danfse else "HOMOLOG",
+            "itens": espelho_itens,
             "totais": sim_ano["totais"],
+            "danfse": {
+                "numero_nfse": "124",
+                "numero_dps": "11516",
+                "serie_dps": "900",
+                "competencia": f"15/01/{ano}",
+                "codigo_tributacao": "01.07.01 / -" if has_servico else "LOCAÇÃO / -",
+                "nbs": first_item.get("ncm_nbs") or ("1.1501.30.00" if has_servico else "—"),
+                "tipo_tributacao_issqn": "Operação Tributável" if has_servico else "Não Incidente (Locação de Bens Móveis)",
+                "bc_issqn": _r2(sum(it["valor_total"] for it in espelho_itens if it.get("natureza") == "SERVICO")),
+                "aliq_issqn_perc": _r2((tots["iss_debito"] / tots["receita_bruta"] * 100.0) if (has_servico and tots["receita_bruta"] > 0) else 0.0),
+                "retencao_issqn": "Retido pelo Tomador" if iss_retido else "Não Retido",
+                "issqn_apurado": tots["iss_debito"],
+                "irrf_retido": 0.0,
+                "pis_proprio": pis_prop,
+                "cofins_proprio": cofins_prop,
+                "cst_cclasstrib": f"{first_item.get('cst', '000')} / {first_item.get('cclasstrib', '000001')}",
+                "exclusoes_bc_ibscbs": exclusoes_ibscbs,
+                "bc_apos_exclusoes": bc_apos_exc,
+                "redutor_gov_perc": red_gov,
+                "aliq_ibs_uf_padrao": cal_rates["ibs_uf_aplicacao"],
+                "aliq_ibs_mun_padrao": cal_rates["ibs_mun_aplicacao"],
+                "aliq_cbs_padrao": cal_rates["cbs_aplicacao"],
+                "aliq_ibs_uf_efetiva": first_item.get("aliq_ibs_uf_perc", cal_rates["ibs_uf_aplicacao"]),
+                "aliq_ibs_mun_efetiva": first_item.get("aliq_ibs_mun_perc", cal_rates["ibs_mun_aplicacao"]),
+                "aliq_cbs_efetiva": first_item.get("aliq_cbs_perc", cal_rates["cbs_aplicacao"]),
+                "total_retencoes": tot_retencoes,
+                "valor_liquido_nfse": v_liq_nfse,
+                "total_ibscbs": tot_ibscbs,
+                "valor_liquido_mais_ibscbs": v_liq_mais_ibscbs,
+            },
         },
         "drv": {
             "regime_atual_2026": sim_2026["totais"],
@@ -1695,10 +1756,13 @@ def build_espelho_pdf(sim: Dict[str, Any]) -> bytes:
     emit_bai_cid = " - ".join([x for x in [emit.get("bairro"), f"{emit.get('municipio') or ''}/{emit.get('uf') or ''}".strip("/")] if x])
     cli_end = ", ".join([x for x in [cli.get("logradouro"), cli.get("numero")] if x]) or "Endereço não informado"
 
-    is_only_servico = bool(itens) and all(it.get("natureza") == "SERVICO" for it in itens)
-    natureza_op = "PRESTAÇÃO DE SERVIÇOS" if is_only_servico else "VENDA DE MERCADORIA ADQUIRIDA OU RECEBIDA DE TERCEIROS"
-    doc_titulo = "DANFSe" if is_only_servico else "DANFE"
-    doc_subtitulo = "Documento Auxiliar da<br/>NOTA FISCAL DE SERVIÇOS ELETRÔNICA" if is_only_servico else "Documento Auxiliar da<br/>NOTA FISCAL ELETRÔNICA"
+    is_danfse = esp.get("modelo_documento") == "DANFSE" or (
+        bool(itens) and all(it.get("natureza") in ("SERVICO", "LOCACAO") for it in itens)
+    )
+    has_servico = any(it.get("natureza") == "SERVICO" for it in itens)
+    natureza_op = "PRESTAÇÃO DE SERVIÇOS" if has_servico else ("LOCAÇÃO DE BENS MÓVEIS" if is_danfse else "VENDA DE MERCADORIA ADQUIRIDA OU RECEBIDA DE TERCEIROS")
+    doc_titulo = "DANFSe v2.0" if is_danfse else "DANFE"
+    doc_subtitulo = "Documento Auxiliar da NFS-e" if is_danfse else "Documento Auxiliar da<br/>NOTA FISCAL ELETRÔNICA"
 
     rows_html = ""
     for it in itens:
@@ -1730,6 +1794,226 @@ def build_espelho_pdf(sim: Dict[str, Any]) -> bytes:
     pct_rec = lambda v: _pct((float(v or 0) / rec_bruta * 100.0) if rec_bruta > 0 else 0.0)
     pct_cmp = lambda v: _pct((float(v or 0) / custo_bruto * 100.0) if custo_bruto > 0 else 0.0)
     v_nf = float(tots.get("v_nftot", 0) or 0)
+
+    if is_danfse:
+        df = esp.get("danfse") or {}
+        cnpj_digits = "".join(c for c in str(emit.get("cnpj") or "") if c.isdigit()).ljust(14, "0")[:14]
+        chave_nfse = f"{emit.get('municipio_ibge') or '5103403'}22{cnpj_digits}00000000000124{str(ano)[2:]}127445514795"[:50]
+        itens_desc_html = "".join(
+            f"<div><strong>ITEM {it['ordem']}:</strong> {it['descricao']} &nbsp;|&nbsp; QTD: {_num_br(it['quantidade'], 2)} &nbsp;|&nbsp; VLRUNIT: {_brl(it['valor_unitario'])} &nbsp;|&nbsp; TOTAL: {_brl(it['valor_total'])}</div>"
+            for it in itens
+        )
+        red_txt = f"{_pct(df.get('redutor_gov_perc', 0))} / {_pct(df.get('redutor_gov_perc', 0))}" if float(df.get("redutor_gov_perc") or 0) > 0 else "- / - / -"
+        html_danfse = f"""<!DOCTYPE html>
+<html lang="pt-BR"><head><meta charset="utf-8" />
+<style>
+  @page {{ size: A4 portrait; margin: 7mm; }}
+  * {{ box-sizing: border-box; }}
+  body {{ font-family: Arial, Helvetica, sans-serif; font-size: 7.2px; color: #000; margin: 0; line-height: 1.25; }}
+  .homolog-bar {{ background: #fef3c7; border: 1px dashed #b45309; color: #78350f; text-align: center; padding: 3px; font-weight: 700; font-size: 7.5px; margin-bottom: 4px; }}
+  .box {{ border: 1px solid #000; margin-bottom: 3px; }}
+  .row {{ display: table; width: 100%; table-layout: fixed; border-collapse: collapse; }}
+  .cell {{ display: table-cell; border-bottom: 1px solid #cbd5e1; border-right: 1px solid #cbd5e1; padding: 2.5px 4px; vertical-align: top; }}
+  .row .cell:last-child {{ border-right: 0; }}
+  .sec-hd {{ background: #f1f5f9; font-size: 7px; font-weight: 800; text-transform: uppercase; padding: 2.5px 4px; border-bottom: 1px solid #000; }}
+  .lbl {{ display: block; font-size: 6px; color: #334155; margin-bottom: 1px; }}
+  .val {{ font-size: 7.5px; font-weight: 700; }}
+  .mono {{ font-family: monospace; }}
+  .tc {{ text-align: center; }}
+  .num {{ text-align: right; white-space: nowrap; }}
+  .sintese {{ margin-top: 8px; border: 1.5px solid #0f172a; border-radius: 3px; padding: 6px; background: #f8fafc; page-break-inside: avoid; }}
+  .sintese h3 {{ margin: 0 0 4px 0; font-size: 8.5px; text-transform: uppercase; color: #0f172a; border-bottom: 1px solid #cbd5e1; padding-bottom: 2px; }}
+  .sint-grid {{ display: table; width: 100%; table-layout: fixed; }}
+  .sint-col {{ display: table-cell; width: 50%; vertical-align: top; padding-right: 6px; }}
+  table.stbl {{ width: 100%; border-collapse: collapse; font-size: 7px; }}
+  table.stbl th {{ background: #0f172a; color: #fff; padding: 3px 4px; text-align: left; font-size: 6.5px; }}
+  table.stbl td {{ border-bottom: 1px solid #e2e8f0; padding: 2.5px 4px; }}
+  table.stbl tr.tot td {{ font-weight: 700; background: #e2e8f0; }}
+</style></head><body>
+  <div class="homolog-bar">AMBIENTE DE HOMOLOGAÇÃO ({ano}) — ESPELHO DANFSe v2.0 (MODELO NF 124 TJ) SEM VALOR FISCAL</div>
+
+  <div class="box">
+    <div class="row" style="border-bottom:1px solid #000;">
+      <div class="cell" style="width:28%;border-bottom:0;">
+        <span style="font-size:16px;font-weight:900;color:#15803d;">NFSe</span>
+        <span style="font-size:6.8px;color:#475569;display:inline-block;margin-left:4px;">Nota Fiscal de<br/>Serviço eletrônica</span>
+      </div>
+      <div class="cell tc" style="width:44%;border-bottom:0;">
+        <div style="font-size:9px;font-weight:800;">DANFSe v2.0</div>
+        <div style="font-size:7.5px;font-weight:700;">Documento Auxiliar da NFS-e</div>
+      </div>
+      <div class="cell" style="width:28%;border-bottom:0;font-size:6.8px;">
+        <div><strong>Município:</strong> {emit.get('municipio') or 'Cuiabá'} - {emit.get('uf') or 'MT'}</div>
+        <div>Ambiente Gerador: Homologação</div>
+        <div>Tipo de Ambiente: Simulação {ano}</div>
+      </div>
+    </div>
+    <div class="row">
+      <div class="cell" style="width:100%;"><span class="lbl">CHAVE DE ACESSO DA NFS-e</span><span class="val mono">{chave_nfse}</span></div>
+    </div>
+    <div class="row">
+      <div class="cell" style="width:22%;"><span class="lbl">NÚMERO DA NFS-e</span><span class="val">{df.get('numero_nfse', '124')}</span></div>
+      <div class="cell" style="width:24%;"><span class="lbl">COMPETÊNCIA DA NFS-e</span><span class="val">{df.get('competencia', esp.get('data_emissao_simulada'))}</span></div>
+      <div class="cell" style="width:54%;"><span class="lbl">DATA E HORA DA EMISSÃO DA NFS-e</span><span class="val">{esp.get('data_emissao_simulada')} 16:55:33</span></div>
+    </div>
+    <div class="row">
+      <div class="cell" style="width:22%;"><span class="lbl">NÚMERO DA DPS</span><span class="val">{df.get('numero_dps', '11516')}</span></div>
+      <div class="cell" style="width:24%;"><span class="lbl">SÉRIE DA DPS</span><span class="val">{df.get('serie_dps', '900')}</span></div>
+      <div class="cell" style="width:54%;"><span class="lbl">EMITENTE / SITUAÇÃO / FINALIDADE</span><span class="val">Prestador • NFS-e Gerada (Homologação) • Regular</span></div>
+    </div>
+  </div>
+
+  <div class="box">
+    <div class="sec-hd">PRESTADOR / FORNECEDOR</div>
+    <div class="row">
+      <div class="cell" style="width:32%;"><span class="lbl">CNPJ / CPF / NIF</span><span class="val">{_fmt_cnpj_br(emit.get('cnpj'))}</span></div>
+      <div class="cell" style="width:34%;"><span class="lbl">Inscrição Municipal</span><span class="val">-</span></div>
+      <div class="cell" style="width:34%;"><span class="lbl">Telefone</span><span class="val">{emit.get('telefone') or '-'}</span></div>
+    </div>
+    <div class="row">
+      <div class="cell" style="width:32%;"><span class="lbl">Nome / Nome Empresarial</span><span class="val">{emit.get('razao_social') or '-'}</span></div>
+      <div class="cell" style="width:34%;"><span class="lbl">Município / Sigla UF</span><span class="val">{emit.get('municipio') or '-'} / {emit.get('uf') or '-'}</span></div>
+      <div class="cell" style="width:34%;"><span class="lbl">Código IBGE / CEP</span><span class="val">{emit.get('municipio_ibge') or '-'} / {emit.get('cep') or '-'}</span></div>
+    </div>
+    <div class="row">
+      <div class="cell" style="width:66%;"><span class="lbl">Endereço</span><span class="val">{emit_end} - {emit_bai_cid}</span></div>
+      <div class="cell" style="width:34%;"><span class="lbl">Simples Nacional na Competência</span><span class="val">Não optante</span></div>
+    </div>
+  </div>
+
+  <div class="box">
+    <div class="sec-hd">TOMADOR / ADQUIRENTE</div>
+    <div class="row">
+      <div class="cell" style="width:32%;"><span class="lbl">CNPJ / CPF / NIF</span><span class="val">{_fmt_cnpj_br(cli.get('cnpj'))}</span></div>
+      <div class="cell" style="width:34%;"><span class="lbl">Inscrição Municipal</span><span class="val">-</span></div>
+      <div class="cell" style="width:34%;"><span class="lbl">Telefone</span><span class="val">{cli.get('telefone') or '-'}</span></div>
+    </div>
+    <div class="row">
+      <div class="cell" style="width:32%;"><span class="lbl">Nome / Nome Empresarial</span><span class="val">{cli.get('razao_social') or 'Cliente Homologação'}</span></div>
+      <div class="cell" style="width:34%;"><span class="lbl">Município / Sigla UF</span><span class="val">{cli.get('municipio') or cli.get('municipio_ibge') or '-'} / {cli.get('uf') or '-'}</span></div>
+      <div class="cell" style="width:34%;"><span class="lbl">Código IBGE / CEP</span><span class="val">{cli.get('municipio_ibge') or '-'} / {cli.get('cep') or '-'}</span></div>
+    </div>
+    <div class="row">
+      <div class="cell" style="width:100%;"><span class="lbl">Endereço</span><span class="val">{cli_end} {cli.get('bairro') or ''}</span></div>
+    </div>
+  </div>
+
+  <div class="box">
+    <div class="sec-hd">{'SERVIÇO PRESTADO' if has_servico else 'LOCAÇÃO DE BENS MÓVEIS / COMODATO'}</div>
+    <div class="row">
+      <div class="cell" style="width:34%;"><span class="lbl">Código de Tributação Nacional/Municipal</span><span class="val">{df.get('codigo_tributacao', '01.07.01 / -')}</span></div>
+      <div class="cell" style="width:32%;"><span class="lbl">Código da NBS</span><span class="val">{df.get('nbs', '—')}</span></div>
+      <div class="cell" style="width:34%;"><span class="lbl">Local da Prestação / Sigla UF</span><span class="val">{cli.get('municipio') or '-'} / {cli.get('uf') or '-'} / BR</span></div>
+    </div>
+    <div class="row">
+      <div class="cell" style="width:100%;">
+        <span class="lbl">Descrição do {'Serviço' if has_servico else 'Contrato / Locação'}</span>
+        <div style="font-size:7px;">{itens_desc_html}<strong>VALOR TOTAL: {_brl(rec_bruta)}</strong></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="box">
+    <div class="sec-hd">TRIBUTAÇÃO MUNICIPAL (ISSQN)</div>
+    <div class="row">
+      <div class="cell" style="width:34%;"><span class="lbl">Tipo de Tributação do ISSQN</span><span class="val">{df.get('tipo_tributacao_issqn', 'Operação Tributável')}</span></div>
+      <div class="cell" style="width:66%;"><span class="lbl">Município / Sigla UF de Incidência do ISSQN</span><span class="val">{cli.get('municipio') or '-'} / {cli.get('uf') or '-'}</span></div>
+    </div>
+    <div class="row">
+      <div class="cell" style="width:25%;"><span class="lbl">BC ISSQN</span><span class="val">{_brl(df.get('bc_issqn', 0))}</span></div>
+      <div class="cell" style="width:25%;"><span class="lbl">Alíquota Aplicada</span><span class="val">{_pct(df.get('aliq_issqn_perc', 0))}</span></div>
+      <div class="cell" style="width:25%;"><span class="lbl">Retenção do ISSQN</span><span class="val">{df.get('retencao_issqn', 'Não Retido')}</span></div>
+      <div class="cell" style="width:25%;"><span class="lbl">ISSQN Apurado</span><span class="val">{_brl(df.get('issqn_apurado', 0))}</span></div>
+    </div>
+  </div>
+
+  <div class="box">
+    <div class="sec-hd">TRIBUTAÇÃO FEDERAL (EXCETO CBS)</div>
+    <div class="row">
+      <div class="cell" style="width:33%;"><span class="lbl">IRRF</span><span class="val">{_brl(df.get('irrf_retido', 0))}</span></div>
+      <div class="cell" style="width:33%;"><span class="lbl">Contribuição Previdenciária - Retida</span><span class="val">-</span></div>
+      <div class="cell" style="width:34%;"><span class="lbl">Contribuições Sociais - Retidas</span><span class="val">-</span></div>
+    </div>
+    <div class="row">
+      <div class="cell" style="width:33%;"><span class="lbl">PIS - Débito Apuração Própria</span><span class="val">{_brl(df.get('pis_proprio', 0))}</span></div>
+      <div class="cell" style="width:33%;"><span class="lbl">COFINS - Débito Apuração Própria</span><span class="val">{_brl(df.get('cofins_proprio', 0))}</span></div>
+      <div class="cell" style="width:34%;"><span class="lbl">Descrição Contrib. Sociais - Retidas</span><span class="val">0 - PIS/COFINS/CSLL Não Retidos</span></div>
+    </div>
+  </div>
+
+  <div class="box">
+    <div class="sec-hd">TRIBUTAÇÃO IBS/CBS ({ano})</div>
+    <div class="row">
+      <div class="cell" style="width:33%;"><span class="lbl">CST / cClassTrib</span><span class="val">{df.get('cst_cclasstrib', '000 / 000001')}</span></div>
+      <div class="cell" style="width:67%;"><span class="lbl">Código IBGE Incidência / Município / Sigla UF</span><span class="val">{cli.get('municipio_ibge') or '5103403'} / {cli.get('municipio') or '-'} / {cli.get('uf') or '-'}</span></div>
+    </div>
+    <div class="row">
+      <div class="cell" style="width:25%;"><span class="lbl">Exclusões e Reduções da BC</span><span class="val">{_brl(df.get('exclusoes_bc_ibscbs', 0))}</span></div>
+      <div class="cell" style="width:25%;"><span class="lbl">Base de Cálculo Após Exclusões</span><span class="val">{_brl(df.get('bc_apos_exclusoes', 0))}</span></div>
+      <div class="cell" style="width:25%;"><span class="lbl">Red. Alíq. IBS / Red. Alíq. CBS</span><span class="val">{red_txt}</span></div>
+      <div class="cell" style="width:25%;"><span class="lbl">Alíquota Padrão - IBS UF / Mun</span><span class="val">{_pct(df.get('aliq_ibs_uf_padrao', 0))} / {_pct(df.get('aliq_ibs_mun_padrao', 0))}</span></div>
+    </div>
+    <div class="row">
+      <div class="cell" style="width:20%;"><span class="lbl">Alíq. Efet. Mun - IBS</span><span class="val">{_pct(df.get('aliq_ibs_mun_efetiva', 0))}</span></div>
+      <div class="cell" style="width:20%;"><span class="lbl">Valor Mun - IBS</span><span class="val">{_brl(tots.get('ibs_mun_debito', 0))}</span></div>
+      <div class="cell" style="width:20%;"><span class="lbl">Alíq. Efet. Est - IBS</span><span class="val">{_pct(df.get('aliq_ibs_uf_efetiva', 0))}</span></div>
+      <div class="cell" style="width:20%;"><span class="lbl">Valor Est - IBS</span><span class="val">{_brl(tots.get('ibs_uf_debito', 0))}</span></div>
+      <div class="cell" style="width:20%;"><span class="lbl">Valor Total - IBS</span><span class="val">{_brl(tots.get('ibs_debito', 0))}</span></div>
+    </div>
+    <div class="row">
+      <div class="cell" style="width:33%;"><span class="lbl">Alíquota Padrão - CBS</span><span class="val">{_pct(df.get('aliq_cbs_padrao', 0))}</span></div>
+      <div class="cell" style="width:33%;"><span class="lbl">Alíquota Efetiva - CBS</span><span class="val">{_pct(df.get('aliq_cbs_efetiva', 0))}</span></div>
+      <div class="cell" style="width:34%;"><span class="lbl">Valor Total Apurado - CBS</span><span class="val">{_brl(tots.get('cbs_debito', 0))}</span></div>
+    </div>
+  </div>
+
+  <div class="box">
+    <div class="sec-hd">VALOR TOTAL DA NFS-e</div>
+    <div class="row">
+      <div class="cell" style="width:34%;"><span class="lbl">VALOR DA OPERAÇÃO / SERVIÇO</span><span class="val">{_brl(rec_bruta)}</span></div>
+      <div class="cell" style="width:33%;"><span class="lbl">Desconto Incondicionado</span><span class="val">-</span></div>
+      <div class="cell" style="width:33%;"><span class="lbl">Desconto Condicionado</span><span class="val">-</span></div>
+    </div>
+    <div class="row">
+      <div class="cell" style="width:25%;"><span class="lbl">Total das Retenções</span><span class="val">{_brl(df.get('total_retencoes', 0))}</span></div>
+      <div class="cell" style="width:25%;"><span class="lbl">VALOR LÍQUIDO DA NFS-e</span><span class="val">{_brl(df.get('valor_liquido_nfse', rec_bruta))}</span></div>
+      <div class="cell" style="width:25%;"><span class="lbl">Total do IBS/CBS</span><span class="val">{_brl(df.get('total_ibscbs', 0))}</span></div>
+      <div class="cell" style="width:25%;background:#ecfeff;"><span class="lbl">VALOR LÍQUIDO + IBS/CBS</span><span class="val">{_brl(df.get('valor_liquido_mais_ibscbs', v_nf))}</span></div>
+    </div>
+  </div>
+
+  <div class="sintese">
+    <h3>Relatório Sintético de Valores e % de Incidência ({ano})</h3>
+    <div class="sint-grid">
+      <div class="sint-col">
+        <table class="stbl">
+          <thead><tr><th>Entrada / Compra &amp; Créditos</th><th class="num">Valor</th><th class="num">% s/ Compra</th></tr></thead>
+          <tbody>
+            <tr><td>Valor dos Serviços / Aquisição</td><td class="num">{_brl(custo_bruto)}</td><td class="num">100,00%</td></tr>
+            <tr><td>(–) Crédito ICMS / PIS / COFINS</td><td class="num">{_brl(tots.get('creditos_legados', 0))}</td><td class="num">{pct_cmp(tots.get('creditos_legados', 0))}</td></tr>
+            <tr><td>(–) Crédito CBS (Entrada)</td><td class="num">{_brl(tots.get('cbs_credito', 0))}</td><td class="num">{pct_cmp(tots.get('cbs_credito', 0))}</td></tr>
+            <tr><td>(–) Crédito IBS (Entrada)</td><td class="num">{_brl(tots.get('ibs_credito', 0))}</td><td class="num">{pct_cmp(tots.get('ibs_credito', 0))}</td></tr>
+            <tr class="tot"><td>(=) Custo Líquido Real</td><td class="num">{_brl(tots.get('custo_liquido', 0))}</td><td class="num">{pct_cmp(tots.get('custo_liquido', 0))}</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="sint-col" style="padding-right:0;padding-left:6px;">
+        <table class="stbl">
+          <thead><tr><th>Saída / Venda, Tributos &amp; Margem</th><th class="num">Valor</th><th class="num">% s/ Rec. Bruta</th></tr></thead>
+          <tbody>
+            <tr><td>(+) Receita Bruta</td><td class="num">{_brl(rec_bruta)}</td><td class="num">100,00%</td></tr>
+            <tr><td>(–) ISS / PIS-COFINS (Por Dentro)</td><td class="num">{_brl(tots.get('tributos_por_dentro', 0))}</td><td class="num">{pct_rec(tots.get('tributos_por_dentro', 0))}</td></tr>
+            <tr><td>(=) Receita Líquida</td><td class="num">{_brl(tots.get('receita_liquida', 0))}</td><td class="num">{pct_rec(tots.get('receita_liquida', 0))}</td></tr>
+            <tr><td>(+) CBS + IBS (Por Fora)</td><td class="num">{_brl(float(tots.get('cbs_debito', 0)) + float(tots.get('ibs_debito', 0)))}</td><td class="num">{pct_rec(float(tots.get('cbs_debito', 0)) + float(tots.get('ibs_debito', 0)))}</td></tr>
+            <tr><td>(–) IRPJ + CSLL Estimados</td><td class="num">{_brl(tots.get('irpj_csll_total', 0))}</td><td class="num">{pct_rec(tots.get('irpj_csll_total', 0))}</td></tr>
+            <tr class="tot"><td>(=) Lucro Líquido Final / Total NF</td><td class="num">{_brl(tots.get('lucro_bruto', 0))} / {_brl(v_nf)}</td><td class="num">{_pct(tots.get('margem_liquida_perc', 0))}</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</body></html>"""
+        return weasyprint.HTML(string=html_danfse).write_pdf()
 
     html = f"""<!DOCTYPE html>
 <html lang="pt-BR"><head><meta charset="utf-8" />
