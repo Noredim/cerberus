@@ -576,7 +576,10 @@ def invite_users_homologacao(
             _send_smtp_email(smtp_cfg, email, subject, body_html)
             results.append({"email": email, "status": "sent", "link": link})
         except Exception as exc:
-            results.append({"email": email, "status": "error", "detail": str(exc), "link": link})
+            import logging
+            logging.getLogger(__name__).exception(f"[InviteHomologacao] Falha SMTP para {email}")
+            err_txt = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+            results.append({"email": email, "status": "error", "detail": err_txt, "link": link})
 
     db.commit()
     return {"total": len(results), "results": results}
