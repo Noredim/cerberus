@@ -30,6 +30,10 @@ const BRL = (v: number) =>
 const tipoLabel: Record<string, string> = {
   REVENDA: 'Revenda',
   LOCACAO: 'Locação/Comodato',
+  KITS: 'Entre Kits Lançados',
+  KITS_VENDA: 'Kits — Venda',
+  KITS_LOCACAO: 'Kits — Locação/Comodato',
+  KITS_INSTALACAO: 'Kits — Instalação',
 };
 
 function BestBadge({ sol, nomes }: { sol: string | null; nomes: Record<string, string> }) {

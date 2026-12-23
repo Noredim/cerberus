@@ -7,7 +7,7 @@ import { AddItemsModal } from './AddItemsModal';
 import { PrintReportModal } from './PrintReportModal';
 import {
   GitCompare, Plus, Trash2, ArrowLeft, Save,
-  TrendingUp, TrendingDown, AlertTriangle, Printer
+  TrendingUp, TrendingDown, AlertTriangle, Printer, Pencil
 } from 'lucide-react';
 
 interface AnalysisItem {
@@ -20,18 +20,21 @@ interface AnalysisItem {
   vlr_unit_a: number | null;
   vlr_total_a: number | null;
   budget_a_id: string | null;
+  kit_a_id?: string | null;
   item_b_id: string | null;
   item_b_nome: string | null;
   qtd_b: number | null;
   vlr_unit_b: number | null;
   vlr_total_b: number | null;
   budget_b_id: string | null;
+  kit_b_id?: string | null;
   item_c_id: string | null;
   item_c_nome: string | null;
   qtd_c: number | null;
   vlr_unit_c: number | null;
   vlr_total_c: number | null;
   budget_c_id: string | null;
+  kit_c_id?: string | null;
   melhor_solucao: string | null;
   diferenca_valor: number | null;
   diferenca_percentual: number | null;
@@ -144,6 +147,7 @@ export function SolutionAnalysisForm() {
   const [loading, setLoading] = useState(!isNew);
   const [saving, setSaving] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [editingItem, setEditingItem] = useState<AnalysisItem | null>(null);
   const [isPrintOpen, setIsPrintOpen] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [error, setError] = useState('');
@@ -293,6 +297,10 @@ export function SolutionAnalysisForm() {
             >
               <option value="REVENDA">Revenda</option>
               <option value="LOCACAO">Locação / Comodato</option>
+              <option value="KITS_VENDA">Kits — Venda</option>
+              <option value="KITS_LOCACAO">Kits — Locação / Comodato</option>
+              <option value="KITS_INSTALACAO">Kits — Instalação</option>
+              {tipoAnalise === 'KITS' && <option value="KITS">Entre Kits Lançados (Geral)</option>}
             </select>
           </div>
 
@@ -463,13 +471,25 @@ export function SolutionAnalysisForm() {
                                 </button>
                               </div>
                             ) : (
-                              <button
-                                onClick={() => setConfirmDeleteId(item.id)}
-                                className="p-1 rounded hover:bg-rose-100 text-text-muted hover:text-rose-600 transition-colors"
-                                title="Remover linha"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  onClick={() => {
+                                    setEditingItem(item);
+                                    setIsModalOpen(true);
+                                  }}
+                                  className="p-1 rounded hover:bg-brand-primary/10 text-text-muted hover:text-brand-primary transition-colors"
+                                  title="Editar item / quantidade"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  onClick={() => setConfirmDeleteId(item.id)}
+                                  className="p-1 rounded hover:bg-rose-100 text-text-muted hover:text-rose-600 transition-colors"
+                                  title="Remover linha"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
                             )
                           )}
                         </td>
@@ -550,13 +570,20 @@ export function SolutionAnalysisForm() {
         </div>
       )}
 
-      {/* Add Items Modal */}
+      {/* Add / Edit Items Modal */}
       {analise && (
         <AddItemsModal
           isOpen={isModalOpen}
-          onClose={() => setIsModalOpen(false)}
+          onClose={() => {
+            setIsModalOpen(false);
+            setEditingItem(null);
+          }}
           analise={analise}
-          onSuccess={() => loadAnalise(analise.id)}
+          editingItem={editingItem}
+          onSuccess={() => {
+            setEditingItem(null);
+            loadAnalise(analise.id);
+          }}
         />
       )}
 

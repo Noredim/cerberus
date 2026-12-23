@@ -1,7 +1,7 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from uuid import UUID
-from typing import List
+from typing import List, Optional
 
 from src.core.database import get_db
 from src.modules.auth.dependencies import get_current_user, get_active_company
@@ -11,6 +11,7 @@ from src.modules.solution_analysis.schemas import (
     SolutionAnalysisUpdate,
     SolutionAnalysisResponse,
     SolutionAnalysisItemCreate,
+    SolutionAnalysisItemUpdate,
     SolutionAnalysisItemResponse,
     SolutionAnalysisSummary,
 )
@@ -41,6 +42,17 @@ def create_analysis(
         return service.create_analysis(current_user.tenant_id, company_id, data, current_user)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
+
+
+@router.get("/available-kits")
+def list_available_kits(
+    q: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: str = Depends(get_active_company),
+):
+    service = SolutionAnalysisService(db)
+    return service.list_available_kits(current_user.tenant_id, company_id, current_user, q=q)
 
 
 @router.get("/{analise_id}", response_model=SolutionAnalysisResponse)
@@ -101,6 +113,27 @@ def add_item(
     service = SolutionAnalysisService(db)
     try:
         return service.add_item(str(analise_id), current_user.tenant_id, data, current_user)
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+
+@router.put("/{analise_id}/items/{item_id}", response_model=SolutionAnalysisItemResponse)
+@router.patch("/{analise_id}/items/{item_id}", response_model=SolutionAnalysisItemResponse)
+def update_item(
+    analise_id: UUID,
+    item_id: UUID,
+    data: SolutionAnalysisItemUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    service = SolutionAnalysisService(db)
+    try:
+        item = service.update_item(str(analise_id), str(item_id), current_user.tenant_id, data, current_user)
+        if not item:
+            raise HTTPException(status_code=404, detail="Item não encontrado")
+        return item
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e))
     except ValueError as e:

@@ -9,8 +9,9 @@ from decimal import Decimal
 # ── Item schemas ──────────────────────────────────────────────────────────────
 
 class SolutionItemSlot(BaseModel):
-    """One solution slot inside an add-items request."""
+    """One solution slot inside an add/update-items request."""
     item_id: Optional[UUID] = None
+    kit_id: Optional[UUID] = None
     quantidade: Optional[Decimal] = None
     budget_id: Optional[UUID] = None
 
@@ -29,6 +30,13 @@ class SolutionAnalysisItemCreate(BaseModel):
     solucao_c: Optional[SolutionItemSlot] = None
 
 
+class SolutionAnalysisItemUpdate(BaseModel):
+    """Payload to edit an existing comparison row."""
+    solucao_a: Optional[SolutionItemSlot] = None
+    solucao_b: Optional[SolutionItemSlot] = None
+    solucao_c: Optional[SolutionItemSlot] = None
+
+
 class SolutionAnalysisItemResponse(BaseModel):
     id: UUID
     analise_id: UUID
@@ -41,6 +49,7 @@ class SolutionAnalysisItemResponse(BaseModel):
     vlr_unit_a: Optional[Decimal] = None
     vlr_total_a: Optional[Decimal] = None
     budget_a_id: Optional[UUID] = None
+    kit_a_id: Optional[UUID] = None
 
     # B
     item_b_id: Optional[UUID] = None
@@ -49,6 +58,7 @@ class SolutionAnalysisItemResponse(BaseModel):
     vlr_unit_b: Optional[Decimal] = None
     vlr_total_b: Optional[Decimal] = None
     budget_b_id: Optional[UUID] = None
+    kit_b_id: Optional[UUID] = None
 
     # C
     item_c_id: Optional[UUID] = None
@@ -57,6 +67,7 @@ class SolutionAnalysisItemResponse(BaseModel):
     vlr_unit_c: Optional[Decimal] = None
     vlr_total_c: Optional[Decimal] = None
     budget_c_id: Optional[UUID] = None
+    kit_c_id: Optional[UUID] = None
 
     # Result
     melhor_solucao: Optional[str] = None
@@ -90,8 +101,8 @@ class SolutionAnalysisCreate(BaseModel):
     @field_validator("tipo_analise")
     @classmethod
     def tipo_valido(cls, v: str) -> str:
-        if v not in ("REVENDA", "LOCACAO"):
-            raise ValueError("Tipo deve ser REVENDA ou LOCACAO")
+        if v not in ("REVENDA", "LOCACAO", "KITS", "KITS_VENDA", "KITS_LOCACAO", "KITS_INSTALACAO"):
+            raise ValueError("Tipo deve ser REVENDA, LOCACAO, KITS, KITS_VENDA, KITS_LOCACAO ou KITS_INSTALACAO")
         return v
 
 
