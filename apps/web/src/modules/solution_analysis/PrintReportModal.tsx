@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { Fragment, useEffect, useRef, useState, useCallback } from 'react';
 import { X, Printer, Loader2 } from 'lucide-react';
 import { api } from '../../services/api';
 import { useAuth } from '../../contexts/AuthContext';
@@ -13,19 +13,47 @@ interface AnalysisItem {
   vlr_unit_a: number | null;
   vlr_total_a: number | null;
   budget_a_id: string | null;
+  kit_a_id?: string | null;
   item_b_nome: string | null;
   qtd_b: number | null;
   vlr_unit_b: number | null;
   vlr_total_b: number | null;
   budget_b_id: string | null;
+  kit_b_id?: string | null;
   item_c_nome: string | null;
   qtd_c: number | null;
   vlr_unit_c: number | null;
   vlr_total_c: number | null;
   budget_c_id: string | null;
+  kit_c_id?: string | null;
   melhor_solucao: string | null;
   diferenca_valor: number | null;
   diferenca_percentual: number | null;
+}
+
+interface KitItemDetail {
+  id: string;
+  descricao_item: string;
+  quantidade_no_kit: number;
+  product?: { nome?: string; codigo?: string } | null;
+  own_service?: { nome_servico?: string } | null;
+}
+
+interface KitItemFinancialDetail {
+  id?: string | null;
+  venda_unitario_item?: number | null;
+  venda_total_item?: number | null;
+  custo_base_unitario_item?: number | null;
+  custo_total_item_no_kit?: number | null;
+}
+
+interface KitDetail {
+  id: string;
+  nome_kit: string;
+  tipo_contrato: string;
+  prazo_contrato_meses?: number;
+  items: KitItemDetail[];
+  item_summaries?: KitItemFinancialDetail[];
 }
 
 interface Analysis {
@@ -55,6 +83,12 @@ interface Props {
 }
 
 // ─── Formatters ───────────────────────────────────────────────────────────────
+
+const QTD_FMT = (v: number | null | undefined) => {
+  if (v == null) return '—';
+  const n = Number(v);
+  return Number.isInteger(n) ? String(n) : n.toLocaleString('pt-BR', { maximumFractionDigits: 4 });
+};
 
 const BRL = (v: number | null | undefined) =>
   v != null
@@ -228,10 +262,31 @@ function ComparativeGrid({
     return item[map[slot][field]] as T;
   };
 
+  // Proportional column widths so 1, 2, or 3 solutions + Resultado always fit 100% of page width
+  const colWidths =
+    slots.length === 3
+      ? { item: '9.9%', qtd: '3.1%', unit: '6.6%', total: '6.6%', best: '8.4%', diffVal: '7%', diffPct: '6%' }
+      : slots.length === 2
+      ? { item: '17.5%', qtd: '5%', unit: '8.5%', total: '8.5%', best: '8%', diffVal: '7%', diffPct: '6%' }
+      : { item: '41%', qtd: '8%', unit: '13%', total: '13%', best: '9%', diffVal: '8.5%', diffPct: '7.5%' };
+
   return (
     <div className="report-section">
       <div className="report-section-title">Grid Comparativa</div>
-      <table className="report-table">
+      <table className={`report-table ${slots.length >= 3 ? 'report-table-compact' : ''}`}>
+        <colgroup>
+          {slots.map((s) => (
+            <Fragment key={`cg-${s}`}>
+              <col style={{ width: colWidths.item }} />
+              <col style={{ width: colWidths.qtd }} />
+              <col style={{ width: colWidths.unit }} />
+              <col style={{ width: colWidths.total }} />
+            </Fragment>
+          ))}
+          <col style={{ width: colWidths.best }} />
+          <col style={{ width: colWidths.diffVal }} />
+          <col style={{ width: colWidths.diffPct }} />
+        </colgroup>
         <thead>
           <tr>
             {slots.map((s) => (
@@ -245,12 +300,12 @@ function ComparativeGrid({
           </tr>
           <tr>
             {slots.map((s) => (
-              <>
-                <th key={`${s}-item`} className="report-th report-th-sub report-th-left">Item</th>
-                <th key={`${s}-qtd`} className="report-th report-th-sub report-th-center">Qtd</th>
-                <th key={`${s}-unit`} className="report-th report-th-sub report-th-right">Vlr Unit</th>
-                <th key={`${s}-total`} className="report-th report-th-sub report-th-right">Vlr Total</th>
-              </>
+              <Fragment key={`hdr-${s}`}>
+                <th className="report-th report-th-sub report-th-left">Item</th>
+                <th className="report-th report-th-sub report-th-center">Qtd</th>
+                <th className="report-th report-th-sub report-th-right">Vlr Unit</th>
+                <th className="report-th report-th-sub report-th-right">Vlr Total</th>
+              </Fragment>
             ))}
             <th className="report-th report-th-sub report-th-center">Melhor</th>
             <th className="report-th report-th-sub report-th-right">Diferença R$</th>
@@ -280,8 +335,8 @@ function ComparativeGrid({
                     ? 'report-td report-td-tie'
                     : 'report-td';
                   return nome ? (
-                    <>
-                      <td key={`${s}-nome`} className={`${cellCls} report-td-left`}>
+                    <Fragment key={`cell-${s}`}>
+                      <td className={`${cellCls} report-td-left`}>
                         {(() => {
                           const { code, name } = parseItemNome(nome);
                           return (
@@ -294,10 +349,10 @@ function ComparativeGrid({
                           );
                         })()}
                       </td>
-                      <td key={`${s}-qtd`} className={`${cellCls} report-td-center`}>{qtd}</td>
-                      <td key={`${s}-unit`} className={`${cellCls} report-td-right`}>{BRL(vlrUnit)}</td>
-                      <td key={`${s}-total`} className={`${cellCls} report-td-right report-td-bold`}>{BRL(vlrTotal)}</td>
-                    </>
+                      <td className={`${cellCls} report-td-center`}>{QTD_FMT(qtd)}</td>
+                      <td className={`${cellCls} report-td-right report-td-nowrap`}>{BRL(vlrUnit)}</td>
+                      <td className={`${cellCls} report-td-right report-td-bold report-td-nowrap`}>{BRL(vlrTotal)}</td>
+                    </Fragment>
                   ) : (
                     <td key={`${s}-empty`} colSpan={4} className="report-td report-td-center report-td-muted">—</td>
                   );
@@ -310,8 +365,8 @@ function ComparativeGrid({
                         {bestLabel}
                       </span>
                     </td>
-                    <td className="report-td report-td-right report-td-diff">{BRL(item.diferenca_valor)}</td>
-                    <td className="report-td report-td-right report-td-diff">{PCT(item.diferenca_percentual)}</td>
+                    <td className="report-td report-td-right report-td-diff report-td-nowrap">{BRL(item.diferenca_valor)}</td>
+                    <td className="report-td report-td-right report-td-diff report-td-nowrap">{PCT(item.diferenca_percentual)}</td>
                   </>
                 ) : (
                   <td colSpan={3} className="report-td report-td-center report-td-muted">Sem comparação</td>
@@ -323,19 +378,159 @@ function ComparativeGrid({
         <tfoot>
           <tr className="report-tfoot-row">
             {slots.map((s, idx) => (
-              <>
-                <td key={`${s}-label`} colSpan={idx === 0 ? 3 : 3} className="report-td report-tfoot-label">
+              <Fragment key={`foot-${s}`}>
+                <td colSpan={3} className="report-td report-tfoot-label">
                   {idx === 0 ? 'Total' : ''}
                 </td>
-                <td key={`${s}-total`} className="report-td report-td-right report-tfoot-total">
+                <td className="report-td report-td-right report-tfoot-total report-td-nowrap">
                   {BRL(totals[s])}
                 </td>
-              </>
+              </Fragment>
             ))}
             <td colSpan={3} className="report-td" />
           </tr>
         </tfoot>
       </table>
+    </div>
+  );
+}
+
+function AnalyticalKitsGrid({
+  analise,
+  active,
+  nomes,
+  kitsMap,
+}: {
+  analise: Analysis;
+  active: Set<'A' | 'B' | 'C'>;
+  nomes: Record<string, string>;
+  kitsMap: Record<string, KitDetail>;
+}) {
+  const slots = (['A', 'B', 'C'] as const).filter((s) => active.has(s));
+  if (slots.length === 0) return null;
+
+  const totals: Record<string, number> = {
+    A: analise.items.reduce((s, i) => s + (Number(i.vlr_total_a) || 0), 0),
+    B: analise.items.reduce((s, i) => s + (Number(i.vlr_total_b) || 0), 0),
+    C: analise.items.reduce((s, i) => s + (Number(i.vlr_total_c) || 0), 0),
+  };
+
+  return (
+    <div className="report-section">
+      <div className="report-section-title">Composição Analítica dos Kits</div>
+      <div
+        className="report-analytical-grid"
+        style={{ gridTemplateColumns: `repeat(${slots.length}, minmax(0, 1fr))` }}
+      >
+        {slots.map((s) => {
+          const lower = s.toLowerCase();
+          const entries = analise.items
+            .map((row) => {
+              const kitId = row[`kit_${lower}_id` as keyof AnalysisItem] as string | null | undefined;
+              const nomeRaw = row[`item_${lower}_nome` as keyof AnalysisItem] as string | null;
+              const qtd = Number(row[`qtd_${lower}` as keyof AnalysisItem] ?? 1);
+              const vlrTotal = Number(row[`vlr_total_${lower}` as keyof AnalysisItem] ?? 0);
+              const kit = kitId ? kitsMap[kitId] : undefined;
+              return nomeRaw ? { rowId: row.id, kitId, nomeRaw, qtd, vlrTotal, kit } : null;
+            })
+            .filter(Boolean) as {
+              rowId: string;
+              kitId?: string | null;
+              nomeRaw: string;
+              qtd: number;
+              vlrTotal: number;
+              kit?: KitDetail;
+            }[];
+
+          return (
+            <div key={s} className="report-analytical-col">
+              <div className="report-analytical-sol-header">
+                <span>Solução {s}: {nomes[s]}</span>
+              </div>
+
+              <div className="report-analytical-body">
+                {entries.map((entry) => {
+                  const { name: fallbackName } = parseItemNome(entry.nomeRaw);
+                  const kitTitle = entry.kit?.nome_kit || fallbackName;
+                  const kitItems = entry.kit?.items || [];
+                  const summaries = entry.kit?.item_summaries || [];
+                  const usesCostFallback =
+                    kitItems.length > 0 &&
+                    summaries.every((x) => Number(x.venda_unitario_item ?? 0) === 0);
+
+                  return (
+                    <div key={entry.rowId} className="report-analytical-kit-block">
+                      <div className="report-analytical-kit-title">
+                        <span>{kitTitle}</span>
+                        {entry.qtd !== 1 && (
+                          <span className="report-analytical-kit-qty">Qtd Kit: {QTD_FMT(entry.qtd)}</span>
+                        )}
+                      </div>
+
+                      {kitItems.length > 0 ? (
+                        <table className="report-analytical-table">
+                          <colgroup>
+                            <col style={{ width: '48%' }} />
+                            <col style={{ width: '12%' }} />
+                            <col style={{ width: '20%' }} />
+                            <col style={{ width: '20%' }} />
+                          </colgroup>
+                          <thead>
+                            <tr>
+                              <th className="report-th report-th-sub report-th-left">Produto / Serviço</th>
+                              <th className="report-th report-th-sub report-th-center">Qtd</th>
+                              <th className="report-th report-th-sub report-th-right">
+                                {usesCostFallback ? 'Custo Unit' : 'Vlr Unit'}
+                              </th>
+                              <th className="report-th report-th-sub report-th-right">
+                                {usesCostFallback ? 'Custo Total' : 'Vlr Total'}
+                              </th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {kitItems.map((ki, idx) => {
+                              const fin =
+                                summaries.find((x) => x.id && ki.id && x.id === ki.id) ||
+                                summaries[idx];
+                              const itemName =
+                                ki.descricao_item ||
+                                ki.product?.nome ||
+                                ki.own_service?.nome_servico ||
+                                'Item';
+                              const itemQty = Number(ki.quantidade_no_kit ?? 1);
+                              const vendaUnit = Number(fin?.venda_unitario_item ?? 0);
+                              const custoUnit = Number(fin?.custo_base_unitario_item ?? 0);
+                              const itemUnit = vendaUnit > 0 ? vendaUnit : custoUnit;
+                              const itemTotal = itemQty * itemUnit;
+                              return (
+                                <tr key={ki.id || idx} className="report-tr">
+                                  <td className="report-td report-td-left">{itemName}</td>
+                                  <td className="report-td report-td-center">{QTD_FMT(itemQty)}</td>
+                                  <td className="report-td report-td-right report-td-nowrap">{BRL(itemUnit)}</td>
+                                  <td className="report-td report-td-right report-td-bold report-td-nowrap">{BRL(itemTotal)}</td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      ) : (
+                        <div className="report-analytical-empty">
+                          Sem itens detalhados cadastrados neste kit.
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="report-analytical-col-footer">
+                <span>Total da Solução</span>
+                <span className="report-tfoot-total">{BRL(totals[s])}</span>
+              </div>
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -410,8 +605,11 @@ function injectPrintStyles() {
       font-size: 11px;
       color: #1a1a2e;
       background: #fff;
-      padding: 24px 28px;
+      padding: 20px 22px;
       line-height: 1.45;
+      width: 100%;
+      box-sizing: border-box;
+      overflow-x: hidden;
     }
 
     /* Header */
@@ -449,31 +647,37 @@ function injectPrintStyles() {
     .report-solution-name { font-size: 12px; font-weight: 700; color: #1e293b; }
 
     /* Table */
-    .report-table { width: 100%; border-collapse: collapse; font-size: 10px; }
+    .report-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 9.5px; }
+    .report-table-compact { font-size: 8.5px; }
+    .report-table-compact .report-th { padding: 4px 3px; font-size: 7.5px; }
+    .report-table-compact .report-td { padding: 3.5px 3px; font-size: 8px; }
+    .report-table-compact .report-tfoot-total { font-size: 8.5px; }
     .report-th {
       background: #f1f5f9; color: #475569;
-      padding: 5px 6px; font-weight: 700; font-size: 9px;
-      text-transform: uppercase; letter-spacing: .04em;
+      padding: 5px 5px; font-weight: 700; font-size: 8.5px;
+      text-transform: uppercase; letter-spacing: .03em;
       border: 1px solid #e2e8f0;
+      word-break: break-word;
     }
     .report-th-solution { background: #0f4c75; color: #fff; text-align: left; }
     .report-th-result { background: #1e293b; color: #fff; text-align: center; }
-    .report-th-sub { background: #f8fafc; }
+    .report-th-sub { background: #f8fafc; white-space: nowrap; word-break: normal; }
     .report-th-left { text-align: left; }
     .report-th-center { text-align: center; }
     .report-th-right { text-align: right; }
-    .report-td { padding: 4px 6px; border: 1px solid #e2e8f0; vertical-align: top; }
-    .report-td-left { text-align: left; min-width: 100px; max-width: 170px; white-space: normal; word-break: break-word; line-height: 1.3; vertical-align: top; }
+    .report-td { padding: 4px 5px; border: 1px solid #e2e8f0; vertical-align: top; word-wrap: break-word; overflow-wrap: break-word; }
+    .report-td-left { text-align: left; white-space: normal; word-break: break-word; line-height: 1.3; vertical-align: top; }
     .report-td-center { text-align: center; }
     .report-td-right { text-align: right; font-variant-numeric: tabular-nums; }
+    .report-td-nowrap { white-space: nowrap; }
     .report-td-bold { font-weight: 700; }
     .report-td-muted { color: #94a3b8; font-style: italic; }
     .report-item-code {
-      display: inline-block; margin-bottom: 2px;
-      padding: 1px 5px; border-radius: 3px;
-      font-size: 8px; font-family: 'Courier New', monospace; font-weight: 700;
+      display: inline-block; margin-bottom: 2px; margin-right: 4px;
+      padding: 1px 4px; border-radius: 3px;
+      font-size: 7.5px; font-family: 'Courier New', monospace; font-weight: 700;
       background: #f1f5f9; color: #64748b; border: 1px solid #e2e8f0;
-      letter-spacing: .03em; white-space: nowrap;
+      letter-spacing: .02em; max-width: 100%; word-break: break-all;
     }
     .report-td-diff { color: #dc2626; font-weight: 600; }
     .report-td-best { background: #f0fdf4; }
@@ -482,15 +686,60 @@ function injectPrintStyles() {
     .report-tr:nth-child(even) .report-td-best { background: #f0fdf4; }
     .report-tr:nth-child(even) .report-td-tie { background: #fffbeb; }
     .report-tfoot-row .report-td { background: #f1f5f9 !important; border-top: 2px solid #cbd5e1; }
-    .report-tfoot-label { font-weight: 700; color: #1e293b; font-size: 10px; }
-    .report-tfoot-total { font-weight: 800; color: #0f4c75; font-size: 11px; font-variant-numeric: tabular-nums; }
+    .report-tfoot-label { font-weight: 700; color: #1e293b; font-size: 9.5px; }
+    .report-tfoot-total { font-weight: 800; color: #0f4c75; font-size: 10px; font-variant-numeric: tabular-nums; }
     .report-badge-best {
-      background: #dcfce7; color: #166534; padding: 2px 6px;
-      border-radius: 999px; font-size: 9px; font-weight: 700; white-space: nowrap;
+      display: inline-block; max-width: 100%; white-space: normal; word-break: break-word;
+      background: #dcfce7; color: #166534; padding: 2px 5px;
+      border-radius: 6px; font-size: 8px; font-weight: 700; line-height: 1.25;
     }
     .report-badge-tie {
-      background: #fef3c7; color: #92400e; padding: 2px 6px;
-      border-radius: 999px; font-size: 9px; font-weight: 700;
+      display: inline-block; max-width: 100%; white-space: normal; word-break: break-word;
+      background: #fef3c7; color: #92400e; padding: 2px 5px;
+      border-radius: 6px; font-size: 8px; font-weight: 700; line-height: 1.25;
+    }
+
+    /* Analytical Kits Grid */
+    .report-analytical-grid {
+      display: grid; gap: 10px; width: 100%; align-items: stretch;
+    }
+    .report-analytical-col {
+      display: flex; flex-direction: column;
+      border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden; background: #fff;
+      min-width: 0;
+    }
+    .report-analytical-sol-header {
+      background: #0f4c75; color: #fff; padding: 6px 8px;
+      font-size: 9.5px; font-weight: 700; word-break: break-word;
+    }
+    .report-analytical-body {
+      flex: 1; display: flex; flex-direction: column; gap: 8px; padding: 6px;
+    }
+    .report-analytical-kit-block {
+      border: 1px solid #e2e8f0; border-radius: 4px; overflow: hidden;
+    }
+    .report-analytical-kit-title {
+      background: #f8fafc; border-bottom: 1px solid #e2e8f0;
+      padding: 4px 6px; font-size: 8.5px; font-weight: 700; color: #1e293b;
+      display: flex; justify-content: space-between; align-items: center; gap: 4px;
+      word-break: break-word;
+    }
+    .report-analytical-kit-qty {
+      font-size: 7.5px; background: #e0f2fe; color: #0369a1;
+      padding: 1px 5px; border-radius: 4px; white-space: nowrap; flex-shrink: 0;
+    }
+    .report-analytical-table {
+      width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 8px;
+    }
+    .report-analytical-table .report-th { padding: 3px 4px; font-size: 7.5px; }
+    .report-analytical-table .report-td { padding: 3px 4px; font-size: 8px; }
+    .report-analytical-empty {
+      padding: 8px; font-size: 8px; color: #94a3b8; font-style: italic; text-align: center;
+    }
+    .report-analytical-col-footer {
+      background: #f1f5f9; border-top: 2px solid #cbd5e1;
+      padding: 6px 8px; display: flex; justify-content: space-between; align-items: center;
+      font-size: 9px; font-weight: 700; color: #1e293b;
     }
 
     /* Result cards */
@@ -528,17 +777,22 @@ function injectPrintStyles() {
         background: #fff; padding: 0; margin: 0;
       }
 
-      /* Landscape: use the full 277mm printable width, keep font compact */
+      /* Landscape: use the full 273mm printable width, keep font compact */
       .print-report-scroll {
         padding: 0;
         font-size: 9px;
+        width: 100%;
       }
 
-      /* Tighter cells so 15 columns fit in 277mm */
-      .report-th { padding: 3px 4px; font-size: 8px; }
-      .report-td { padding: 3px 4px; font-size: 8.5px; }
-      .report-td-left { max-width: 110px; }
-      .report-tfoot-total { font-size: 9.5px; }
+      /* Tighter cells so 15 columns fit in 273mm without overflow */
+      .report-th { padding: 3px 3px; font-size: 7.5px; }
+      .report-td { padding: 3px 3px; font-size: 8px; }
+      .report-table-compact .report-th { padding: 2.5px 2px; font-size: 7px; }
+      .report-table-compact .report-td { padding: 2.5px 2px; font-size: 7.5px; }
+      .report-tfoot-total { font-size: 8.5px; }
+      .report-analytical-sol-header { background: #0f4c75 !important; color: #fff !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      .report-analytical-kit-title { background: #f8fafc !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      .report-analytical-col-footer { background: #f1f5f9 !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 
       /* Compact header */
       .report-logo { height: 40px; }
@@ -548,7 +802,9 @@ function injectPrintStyles() {
 
       .report-table { page-break-inside: auto; }
       .report-tr { page-break-inside: avoid; }
-      .report-section { page-break-inside: avoid; }
+      .report-section { page-break-inside: auto; }
+      .report-analytical-kit-block { page-break-inside: avoid; }
+      .report-result-cards { page-break-inside: avoid; }
 
       /* Force background colors */
       .report-td-best { background: #f0fdf4 !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
@@ -583,6 +839,9 @@ export function PrintReportModal({ isOpen, onClose, analise: analiseFromProps, a
   const [company, setCompany] = useState<CompanyInfo | null>(null);
   const [loadingData, setLoadingData] = useState(false);
   const [printing, setPrinting] = useState(false);
+  const [imprimirAnalitico, setImprimirAnalitico] = useState(false);
+  const [kitsMap, setKitsMap] = useState<Record<string, KitDetail>>({});
+  const [loadingKits, setLoadingKits] = useState(false);
   const printContentRef = useRef<HTMLDivElement>(null);
   const generatedAt = useRef(fmtDate(new Date().toISOString()));
 
@@ -634,8 +893,59 @@ export function PrintReportModal({ isOpen, onClose, analise: analiseFromProps, a
     if (isOpen) {
       generatedAt.current = fmtDate(new Date().toISOString());
       loadCompany();
+    } else {
+      setImprimirAnalitico(false);
+      setKitsMap({});
     }
   }, [isOpen, loadCompany]);
+
+  const isKitsAnalysis = Boolean(
+    analise &&
+      (['KITS', 'KITS_VENDA', 'KITS_LOCACAO', 'KITS_INSTALACAO'].includes(analise.tipo_analise) ||
+        analise.items.some((i) => i.kit_a_id || i.kit_b_id || i.kit_c_id))
+  );
+
+  // Fetch kit compositions when analytical mode is toggled ON
+  useEffect(() => {
+    if (!isOpen || !imprimirAnalitico || !analise || !isKitsAnalysis) return;
+    const kitIds = Array.from(
+      new Set(
+        analise.items
+          .flatMap((i) => [i.kit_a_id, i.kit_b_id, i.kit_c_id])
+          .filter((id): id is string => Boolean(id))
+      )
+    ).filter((id) => !kitsMap[id]);
+
+    if (kitIds.length === 0) return;
+
+    let cancelled = false;
+    setLoadingKits(true);
+    Promise.all(
+      kitIds.map((id) =>
+        api
+          .get<KitDetail>(`/opportunity-kits/${id}`)
+          .then(({ data }) => [id, data] as const)
+          .catch(() => null)
+      )
+    )
+      .then((entries) => {
+        if (cancelled) return;
+        setKitsMap((prev) => {
+          const next = { ...prev };
+          for (const entry of entries) {
+            if (entry) next[entry[0]] = entry[1];
+          }
+          return next;
+        });
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingKits(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, imprimirAnalitico, analise, isKitsAnalysis, kitsMap]);
 
   // ── Print handler ──────────────────────────────────────────────────────────
 
@@ -678,10 +988,22 @@ export function PrintReportModal({ isOpen, onClose, analise: analiseFromProps, a
             <Printer className="w-4 h-4 text-slate-500" />
             Pré-visualização do Relatório
           </span>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-4">
+            {isKitsAnalysis && (
+              <label className="flex items-center gap-2 text-xs font-medium text-text-primary cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={imprimirAnalitico}
+                  onChange={(e) => setImprimirAnalitico(e.target.checked)}
+                  className="w-4 h-4 rounded border-border-subtle text-brand-primary focus:ring-brand-primary/30 cursor-pointer"
+                />
+                <span>Imprimir Analítico</span>
+                {loadingKits && <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-500" />}
+              </label>
+            )}
             <button
               onClick={handlePrint}
-              disabled={!isReady || printing}
+              disabled={!isReady || printing || (imprimirAnalitico && loadingKits)}
               className="flex items-center gap-2 px-4 py-1.5 bg-slate-800 text-white text-sm font-semibold rounded-lg hover:bg-slate-700 disabled:opacity-40 transition-colors"
             >
               {printing ? (
@@ -726,7 +1048,16 @@ export function PrintReportModal({ isOpen, onClose, analise: analiseFromProps, a
 
                 {analise!.items.length > 0 ? (
                   <>
-                    <ComparativeGrid analise={analise!} active={active} nomes={nomes} />
+                    {isKitsAnalysis && imprimirAnalitico ? (
+                      <AnalyticalKitsGrid
+                        analise={analise!}
+                        active={active}
+                        nomes={nomes}
+                        kitsMap={kitsMap}
+                      />
+                    ) : (
+                      <ComparativeGrid analise={analise!} active={active} nomes={nomes} />
+                    )}
                     <FinalResult analise={analise!} active={active} nomes={nomes} />
                   </>
                 ) : (
