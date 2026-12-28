@@ -5,6 +5,7 @@ import { api } from '../../services/api';
 import { useAuth } from '../../contexts/AuthContext';
 import { Button } from '../../components/ui/Button';
 import { PrintReportModal } from './PrintReportModal';
+import { DEFAULT_REPORT_CONFIG, ReportConfigModal, type ReportPrintConfig } from './ReportConfigModal';
 
 interface AnalysisSummary {
   id: string;
@@ -58,7 +59,9 @@ export function SolutionAnalysisList() {
   const [analyses, setAnalyses] = useState<AnalysisSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [configTarget, setConfigTarget] = useState<AnalysisSummary | null>(null);
   const [printAnaliseId, setPrintAnaliseId] = useState<string | null>(null);
+  const [reportConfig, setReportConfig] = useState<ReportPrintConfig>(DEFAULT_REPORT_CONFIG);
 
   useEffect(() => {
     loadData();
@@ -197,7 +200,7 @@ export function SolutionAnalysisList() {
                             <Eye className="w-4 h-4" />
                           </button>
                           <button
-                            onClick={(e) => { e.stopPropagation(); setPrintAnaliseId(a.id); }}
+                            onClick={(e) => { e.stopPropagation(); setConfigTarget(a); }}
                             className="p-1.5 rounded hover:bg-slate-100 text-text-muted hover:text-slate-700 transition-colors"
                             title="Imprimir Análise"
                           >
@@ -231,12 +234,28 @@ export function SolutionAnalysisList() {
         </div>
       )}
 
+      {/* Report Config Modal */}
+      <ReportConfigModal
+        isOpen={!!configTarget}
+        isKitsAnalysis={Boolean(
+          configTarget && ['KITS', 'KITS_VENDA', 'KITS_LOCACAO', 'KITS_INSTALACAO'].includes(configTarget.tipo_analise)
+        )}
+        onClose={() => setConfigTarget(null)}
+        onConfirm={(cfg) => {
+          if (!configTarget) return;
+          setReportConfig(cfg);
+          setPrintAnaliseId(configTarget.id);
+          setConfigTarget(null);
+        }}
+      />
+
       {/* Print Report Modal — triggered from list row */}
       <PrintReportModal
         isOpen={!!printAnaliseId}
         onClose={() => setPrintAnaliseId(null)}
         analise={null}
         analiseId={printAnaliseId ?? undefined}
+        config={reportConfig}
       />
     </div>
   );

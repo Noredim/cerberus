@@ -2,6 +2,7 @@ import { Fragment, useEffect, useRef, useState, useCallback } from 'react';
 import { X, Printer, Loader2 } from 'lucide-react';
 import { api } from '../../services/api';
 import { useAuth } from '../../contexts/AuthContext';
+import { DEFAULT_REPORT_CONFIG, type ReportPrintConfig } from './ReportConfigModal';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -52,8 +53,56 @@ interface KitDetail {
   nome_kit: string;
   tipo_contrato: string;
   prazo_contrato_meses?: number;
+  fator_margem_locacao?: number | string | null;
+  summary?: {
+    custo_aquisicao_kit?: number | string | null;
+    custo_aquisicao_total?: number | string | null;
+  } | null;
   items: KitItemDetail[];
   item_summaries?: KitItemFinancialDetail[];
+}
+
+const MKP_FMT = (v: number | string | null | undefined) => {
+  if (v == null || v === '') return '—';
+  const n = Number(v);
+  return Number.isFinite(n) ? `${n.toFixed(2).replace('.', ',')}x` : '—';
+};
+
+function getSolutionKitSummary(
+  analise: Analysis,
+  slot: 'A' | 'B' | 'C',
+  kitsMap: Record<string, KitDetail>
+): { costTotal: number; mkpText: string; isComodatoOrLocacao: boolean; prazoMeses: number } {
+  const lower = slot.toLowerCase();
+  let costTotal = 0;
+  const mkps: string[] = [];
+  let isComodatoOrLocacao = false;
+  let prazoMeses = 0;
+  for (const row of analise.items) {
+    const kitId = row[`kit_${lower}_id` as keyof AnalysisItem] as string | null | undefined;
+    if (!kitId) continue;
+    const kit = kitsMap[kitId];
+    if (!kit) continue;
+    const qtd = Number(row[`qtd_${lower}` as keyof AnalysisItem] ?? 1);
+    const custoKit = Number(kit.summary?.custo_aquisicao_kit ?? kit.summary?.custo_aquisicao_total ?? 0);
+    costTotal += custoKit * qtd;
+    if (kit.fator_margem_locacao != null) {
+      const m = MKP_FMT(kit.fator_margem_locacao);
+      if (!mkps.includes(m)) mkps.push(m);
+    }
+    if (kit.tipo_contrato === 'COMODATO' || kit.tipo_contrato === 'LOCACAO') {
+      isComodatoOrLocacao = true;
+      if ((kit.prazo_contrato_meses || 0) > prazoMeses) {
+        prazoMeses = Number(kit.prazo_contrato_meses || 0);
+      }
+    }
+  }
+  return {
+    costTotal,
+    mkpText: mkps.length > 0 ? mkps.join(' / ') : '—',
+    isComodatoOrLocacao,
+    prazoMeses,
+  };
 }
 
 interface Analysis {
@@ -80,6 +129,7 @@ interface Props {
   /** Pass full analysis object (from form) OR just the id (from list — will fetch) */
   analise: Analysis | null;
   analiseId?: string;
+  config?: ReportPrintConfig;
 }
 
 // ─── Formatters ───────────────────────────────────────────────────────────────
@@ -238,10 +288,14 @@ function ComparativeGrid({
   analise,
   active,
   nomes,
+  isKitsAnalysis,
+  kitsMap,
 }: {
   analise: Analysis;
   active: Set<'A' | 'B' | 'C'>;
   nomes: Record<string, string>;
+  isKitsAnalysis: boolean;
+  kitsMap: Record<string, KitDetail>;
 }) {
   const slots = (['A', 'B', 'C'] as const).filter((s) => active.has(s));
 
@@ -376,19 +430,53 @@ function ComparativeGrid({
           })}
         </tbody>
         <tfoot>
-          <tr className="report-tfoot-row">
-            {slots.map((s, idx) => (
-              <Fragment key={`foot-${s}`}>
-                <td colSpan={3} className="report-td report-tfoot-label">
-                  {idx === 0 ? 'Total' : ''}
-                </td>
-                <td className="report-td report-td-right report-tfoot-total report-td-nowrap">
-                  {BRL(totals[s])}
-                </td>
-              </Fragment>
-            ))}
-            <td colSpan={3} className="report-td" />
-          </tr>
+          {isKitsAnalysis ? (
+            <>
+              <tr className="report-tfoot-subrow">
+                {slots.map((s) => {
+                  const { costTotal, mkpText } = getSolutionKitSummary(analise, s, kitsMap);
+                  return (
+                    <Fragment key={`foot-cost-${s}`}>
+                      <td colSpan={3} className="report-td report-tfoot-sublabel">
+                        Total Custo (MKP: {mkpText})
+                      </td>
+                      <td className="report-td report-td-right report-tfoot-subtotal report-td-nowrap">
+                        {BRL(costTotal)}
+                      </td>
+                    </Fragment>
+                  );
+                })}
+                <td colSpan={3} className="report-td" />
+              </tr>
+              <tr className="report-tfoot-row">
+                {slots.map((s) => (
+                  <Fragment key={`foot-sale-${s}`}>
+                    <td colSpan={3} className="report-td report-tfoot-label">
+                      Total Venda
+                    </td>
+                    <td className="report-td report-td-right report-tfoot-total report-td-nowrap">
+                      {BRL(totals[s])}
+                    </td>
+                  </Fragment>
+                ))}
+                <td colSpan={3} className="report-td" />
+              </tr>
+            </>
+          ) : (
+            <tr className="report-tfoot-row">
+              {slots.map((s, idx) => (
+                <Fragment key={`foot-${s}`}>
+                  <td colSpan={3} className="report-td report-tfoot-label">
+                    {idx === 0 ? 'Total' : ''}
+                  </td>
+                  <td className="report-td report-td-right report-tfoot-total report-td-nowrap">
+                    {BRL(totals[s])}
+                  </td>
+                </Fragment>
+              ))}
+              <td colSpan={3} className="report-td" />
+            </tr>
+          )}
         </tfoot>
       </table>
     </div>
@@ -400,14 +488,20 @@ function AnalyticalKitsGrid({
   active,
   nomes,
   kitsMap,
+  config,
 }: {
   analise: Analysis;
   active: Set<'A' | 'B' | 'C'>;
   nomes: Record<string, string>;
   kitsMap: Record<string, KitDetail>;
+  config: ReportPrintConfig;
 }) {
   const slots = (['A', 'B', 'C'] as const).filter((s) => active.has(s));
   if (slots.length === 0) return null;
+
+  const { mostrarCustos, mostrarApenasCusto } = config;
+  const showCustoCol = mostrarApenasCusto || mostrarCustos;
+  const showVendaCols = !mostrarApenasCusto;
 
   const totals: Record<string, number> = {
     A: analise.items.reduce((s, i) => s + (Number(i.vlr_total_a) || 0), 0),
@@ -417,7 +511,9 @@ function AnalyticalKitsGrid({
 
   return (
     <div className="report-section">
-      <div className="report-section-title">Composição Analítica dos Kits</div>
+      <div className="report-section-title">
+        {mostrarApenasCusto ? 'Composição Analítica dos Kits (Custos)' : 'Composição Analítica dos Kits'}
+      </div>
       <div
         className="report-analytical-grid"
         style={{ gridTemplateColumns: `repeat(${slots.length}, minmax(0, 1fr))` }}
@@ -454,9 +550,6 @@ function AnalyticalKitsGrid({
                   const kitTitle = entry.kit?.nome_kit || fallbackName;
                   const kitItems = entry.kit?.items || [];
                   const summaries = entry.kit?.item_summaries || [];
-                  const usesCostFallback =
-                    kitItems.length > 0 &&
-                    summaries.every((x) => Number(x.venda_unitario_item ?? 0) === 0);
 
                   return (
                     <div key={entry.rowId} className="report-analytical-kit-block">
@@ -470,20 +563,42 @@ function AnalyticalKitsGrid({
                       {kitItems.length > 0 ? (
                         <table className="report-analytical-table">
                           <colgroup>
-                            <col style={{ width: '48%' }} />
-                            <col style={{ width: '12%' }} />
-                            <col style={{ width: '20%' }} />
-                            <col style={{ width: '20%' }} />
+                            {mostrarApenasCusto ? (
+                              <>
+                                <col style={{ width: '48%' }} />
+                                <col style={{ width: '20%' }} />
+                                <col style={{ width: '12%' }} />
+                                <col style={{ width: '20%' }} />
+                              </>
+                            ) : showCustoCol ? (
+                              <>
+                                <col style={{ width: '36%' }} />
+                                <col style={{ width: '18%' }} />
+                                <col style={{ width: '18%' }} />
+                                <col style={{ width: '10%' }} />
+                                <col style={{ width: '18%' }} />
+                              </>
+                            ) : (
+                              <>
+                                <col style={{ width: '48%' }} />
+                                <col style={{ width: '20%' }} />
+                                <col style={{ width: '12%' }} />
+                                <col style={{ width: '20%' }} />
+                              </>
+                            )}
                           </colgroup>
                           <thead>
                             <tr>
                               <th className="report-th report-th-sub report-th-left">Produto / Serviço</th>
-                              <th className="report-th report-th-sub report-th-center">Qtd</th>
+                              {showCustoCol && (
+                                <th className="report-th report-th-sub report-th-right">Custo unit.</th>
+                              )}
+                              {showVendaCols && (
+                                <th className="report-th report-th-sub report-th-right">Venda unit.</th>
+                              )}
+                              <th className="report-th report-th-sub report-th-center">QTD</th>
                               <th className="report-th report-th-sub report-th-right">
-                                {usesCostFallback ? 'Custo Unit' : 'Vlr Unit'}
-                              </th>
-                              <th className="report-th report-th-sub report-th-right">
-                                {usesCostFallback ? 'Custo Total' : 'Vlr Total'}
+                                {mostrarApenasCusto ? 'Custo total' : 'Venda total'}
                               </th>
                             </tr>
                           </thead>
@@ -498,16 +613,25 @@ function AnalyticalKitsGrid({
                                 ki.own_service?.nome_servico ||
                                 'Item';
                               const itemQty = Number(ki.quantidade_no_kit ?? 1);
-                              const vendaUnit = Number(fin?.venda_unitario_item ?? 0);
                               const custoUnit = Number(fin?.custo_base_unitario_item ?? 0);
-                              const itemUnit = vendaUnit > 0 ? vendaUnit : custoUnit;
-                              const itemTotal = itemQty * itemUnit;
+                              const custoTotal = Number(fin?.custo_total_item_no_kit ?? itemQty * custoUnit);
+                              const rawVendaUnit = Number(fin?.venda_unitario_item ?? 0);
+                              const vendaUnit = rawVendaUnit > 0 ? rawVendaUnit : custoUnit;
+                              const vendaTotal = itemQty * vendaUnit;
+
                               return (
                                 <tr key={ki.id || idx} className="report-tr">
                                   <td className="report-td report-td-left">{itemName}</td>
+                                  {showCustoCol && (
+                                    <td className="report-td report-td-right report-td-nowrap">{BRL(custoUnit)}</td>
+                                  )}
+                                  {showVendaCols && (
+                                    <td className="report-td report-td-right report-td-nowrap">{BRL(vendaUnit)}</td>
+                                  )}
                                   <td className="report-td report-td-center">{QTD_FMT(itemQty)}</td>
-                                  <td className="report-td report-td-right report-td-nowrap">{BRL(itemUnit)}</td>
-                                  <td className="report-td report-td-right report-td-bold report-td-nowrap">{BRL(itemTotal)}</td>
+                                  <td className="report-td report-td-right report-td-bold report-td-nowrap">
+                                    {mostrarApenasCusto ? BRL(custoTotal) : BRL(vendaTotal)}
+                                  </td>
                                 </tr>
                               );
                             })}
@@ -523,10 +647,38 @@ function AnalyticalKitsGrid({
                 })}
               </div>
 
-              <div className="report-analytical-col-footer">
-                <span>Total da Solução</span>
-                <span className="report-tfoot-total">{BRL(totals[s])}</span>
-              </div>
+              {(() => {
+                const { costTotal, mkpText, isComodatoOrLocacao, prazoMeses } = getSolutionKitSummary(analise, s, kitsMap);
+                return (
+                  <div className="report-analytical-col-footer">
+                    <div className={`report-analytical-footer-row ${mostrarApenasCusto ? 'report-analytical-footer-total' : ''}`}>
+                      <span>Total de Custo</span>
+                      <span className={mostrarApenasCusto ? 'report-tfoot-total' : ''}>{BRL(costTotal)}</span>
+                    </div>
+                    {!mostrarApenasCusto && (
+                      <>
+                        <div className="report-analytical-footer-row">
+                          <span>MKP do Kit</span>
+                          <span>{mkpText}</span>
+                        </div>
+                        <div className="report-analytical-footer-row report-analytical-footer-total">
+                          <span>
+                            {isComodatoOrLocacao && prazoMeses > 0
+                              ? `Total de Venda (Mensalidade · ${prazoMeses} meses)`
+                              : isComodatoOrLocacao
+                              ? 'Total de Venda (Mensalidade)'
+                              : 'Total de Venda'}
+                          </span>
+                          <span className="report-tfoot-total">
+                            {BRL(totals[s])}
+                            {isComodatoOrLocacao ? '/mês' : ''}
+                          </span>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           );
         })}
@@ -539,19 +691,29 @@ function FinalResult({
   analise,
   active,
   nomes,
+  onlyCost,
+  isKitsAnalysis,
+  kitsMap,
 }: {
   analise: Analysis;
   active: Set<'A' | 'B' | 'C'>;
   nomes: Record<string, string>;
+  onlyCost: boolean;
+  isKitsAnalysis: boolean;
+  kitsMap: Record<string, KitDetail>;
 }) {
-  const totals: [string, number][] = (['A', 'B', 'C'] as const)
+  const totals: [string, number, boolean, number][] = (['A', 'B', 'C'] as const)
     .filter((s) => active.has(s))
-    .map((s): [string, number] => {
+    .map((s): [string, number, boolean, number] => {
+      const kitSummary = isKitsAnalysis ? getSolutionKitSummary(analise, s, kitsMap) : null;
+      if (onlyCost && kitSummary) {
+        return [s, kitSummary.costTotal, false, 0];
+      }
       const total = analise.items.reduce((acc, i) => {
         const key = `vlr_total_${s.toLowerCase()}` as keyof AnalysisItem;
         return acc + (Number(i[key]) || 0);
       }, 0);
-      return [s, total];
+      return [s, total, Boolean(kitSummary?.isComodatoOrLocacao), kitSummary?.prazoMeses || 0];
     })
     .filter(([, v]): boolean => (v as number) > 0);
 
@@ -561,19 +723,31 @@ function FinalResult({
 
   return (
     <div className="report-section">
-      <div className="report-section-title">Resultado Final</div>
+      <div className="report-section-title">
+        {onlyCost ? 'Resultado Final (Menor Custo)' : 'Resultado Final'}
+      </div>
       <div className="report-result-cards">
-        {totals.map(([sol, total]) => {
+        {totals.map(([sol, total, isMensal, prazoMeses]) => {
           const isBest = sol === min[0];
           return (
             <div key={sol} className={isBest ? 'report-result-card report-result-card-best' : 'report-result-card'}>
               <div className="report-result-card-label">
                 {nomes[sol]}
-                {isBest && <span className="report-result-best-tag"> — MELHOR</span>}
+                {isBest && (
+                  <span className="report-result-best-tag">
+                    {onlyCost ? ' — MENOR CUSTO' : ' — MELHOR'}
+                  </span>
+                )}
               </div>
               <div className={`report-result-total ${isBest ? 'report-result-total-best' : ''}`}>
                 {BRL(total)}
+                {isMensal && !onlyCost ? '/mês' : ''}
               </div>
+              {isMensal && !onlyCost && prazoMeses > 0 && (
+                <div className="report-result-saving" style={{ color: '#475569' }}>
+                  Contrato previsto: {prazoMeses} meses
+                </div>
+              )}
               {isBest &&
                 totals
                   .filter(([s]) => s !== sol)
@@ -686,7 +860,10 @@ function injectPrintStyles() {
     .report-tr:nth-child(even) .report-td-best { background: #f0fdf4; }
     .report-tr:nth-child(even) .report-td-tie { background: #fffbeb; }
     .report-tfoot-row .report-td { background: #f1f5f9 !important; border-top: 2px solid #cbd5e1; }
+    .report-tfoot-subrow .report-td { background: #f8fafc !important; border-top: 1px solid #cbd5e1; }
     .report-tfoot-label { font-weight: 700; color: #1e293b; font-size: 9.5px; }
+    .report-tfoot-sublabel { font-weight: 600; color: #475569; font-size: 8.5px; }
+    .report-tfoot-subtotal { font-weight: 700; color: #334155; font-size: 9px; font-variant-numeric: tabular-nums; }
     .report-tfoot-total { font-weight: 800; color: #0f4c75; font-size: 10px; font-variant-numeric: tabular-nums; }
     .report-badge-best {
       display: inline-block; max-width: 100%; white-space: normal; word-break: break-word;
@@ -738,8 +915,16 @@ function injectPrintStyles() {
     }
     .report-analytical-col-footer {
       background: #f1f5f9; border-top: 2px solid #cbd5e1;
-      padding: 6px 8px; display: flex; justify-content: space-between; align-items: center;
-      font-size: 9px; font-weight: 700; color: #1e293b;
+      padding: 6px 8px; display: flex; flex-direction: column; gap: 3px;
+      font-size: 8.5px; font-weight: 600; color: #334155;
+    }
+    .report-analytical-footer-row {
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+      font-variant-numeric: tabular-nums;
+    }
+    .report-analytical-footer-total {
+      border-top: 1px solid #cbd5e1; padding-top: 3px; margin-top: 1px;
+      font-weight: 700; color: #1e293b; font-size: 9px;
     }
 
     /* Result cards */
@@ -833,17 +1018,23 @@ function ensurePrintRoot(): HTMLElement {
 
 // ─── Main Modal ───────────────────────────────────────────────────────────────
 
-export function PrintReportModal({ isOpen, onClose, analise: analiseFromProps, analiseId }: Props) {
+export function PrintReportModal({
+  isOpen,
+  onClose,
+  analise: analiseFromProps,
+  analiseId,
+  config = DEFAULT_REPORT_CONFIG,
+}: Props) {
   const { user, userCompanies, activeCompanyId } = useAuth();
   const [analise, setAnalise] = useState<Analysis | null>(analiseFromProps);
   const [company, setCompany] = useState<CompanyInfo | null>(null);
   const [loadingData, setLoadingData] = useState(false);
   const [printing, setPrinting] = useState(false);
-  const [imprimirAnalitico, setImprimirAnalitico] = useState(false);
   const [kitsMap, setKitsMap] = useState<Record<string, KitDetail>>({});
   const [loadingKits, setLoadingKits] = useState(false);
   const printContentRef = useRef<HTMLDivElement>(null);
   const generatedAt = useRef(fmtDate(new Date().toISOString()));
+  const { imprimirAnalitico } = config;
 
   // Inject print styles once
   useEffect(() => {
@@ -894,7 +1085,6 @@ export function PrintReportModal({ isOpen, onClose, analise: analiseFromProps, a
       generatedAt.current = fmtDate(new Date().toISOString());
       loadCompany();
     } else {
-      setImprimirAnalitico(false);
       setKitsMap({});
     }
   }, [isOpen, loadCompany]);
@@ -905,9 +1095,9 @@ export function PrintReportModal({ isOpen, onClose, analise: analiseFromProps, a
         analise.items.some((i) => i.kit_a_id || i.kit_b_id || i.kit_c_id))
   );
 
-  // Fetch kit compositions when analytical mode is toggled ON
+  // Fetch kit compositions whenever this is a Kits analysis
   useEffect(() => {
-    if (!isOpen || !imprimirAnalitico || !analise || !isKitsAnalysis) return;
+    if (!isOpen || !analise || !isKitsAnalysis) return;
     const kitIds = Array.from(
       new Set(
         analise.items
@@ -945,7 +1135,7 @@ export function PrintReportModal({ isOpen, onClose, analise: analiseFromProps, a
     return () => {
       cancelled = true;
     };
-  }, [isOpen, imprimirAnalitico, analise, isKitsAnalysis, kitsMap]);
+  }, [isOpen, analise, isKitsAnalysis, kitsMap]);
 
   // ── Print handler ──────────────────────────────────────────────────────────
 
@@ -988,22 +1178,16 @@ export function PrintReportModal({ isOpen, onClose, analise: analiseFromProps, a
             <Printer className="w-4 h-4 text-slate-500" />
             Pré-visualização do Relatório
           </span>
-          <div className="flex items-center gap-4">
-            {isKitsAnalysis && (
-              <label className="flex items-center gap-2 text-xs font-medium text-text-primary cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={imprimirAnalitico}
-                  onChange={(e) => setImprimirAnalitico(e.target.checked)}
-                  className="w-4 h-4 rounded border-border-subtle text-brand-primary focus:ring-brand-primary/30 cursor-pointer"
-                />
-                <span>Imprimir Analítico</span>
-                {loadingKits && <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-500" />}
-              </label>
+          <div className="flex items-center gap-3">
+            {isKitsAnalysis && loadingKits && (
+              <span className="flex items-center gap-1.5 text-xs text-slate-500">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                Carregando kits...
+              </span>
             )}
             <button
               onClick={handlePrint}
-              disabled={!isReady || printing || (imprimirAnalitico && loadingKits)}
+              disabled={!isReady || printing || (isKitsAnalysis && loadingKits)}
               className="flex items-center gap-2 px-4 py-1.5 bg-slate-800 text-white text-sm font-semibold rounded-lg hover:bg-slate-700 disabled:opacity-40 transition-colors"
             >
               {printing ? (
@@ -1054,11 +1238,25 @@ export function PrintReportModal({ isOpen, onClose, analise: analiseFromProps, a
                         active={active}
                         nomes={nomes}
                         kitsMap={kitsMap}
+                        config={config}
                       />
                     ) : (
-                      <ComparativeGrid analise={analise!} active={active} nomes={nomes} />
+                      <ComparativeGrid
+                        analise={analise!}
+                        active={active}
+                        nomes={nomes}
+                        isKitsAnalysis={isKitsAnalysis}
+                        kitsMap={kitsMap}
+                      />
                     )}
-                    <FinalResult analise={analise!} active={active} nomes={nomes} />
+                    <FinalResult
+                      analise={analise!}
+                      active={active}
+                      nomes={nomes}
+                      onlyCost={Boolean(isKitsAnalysis && imprimirAnalitico && config.mostrarApenasCusto)}
+                      isKitsAnalysis={isKitsAnalysis}
+                      kitsMap={kitsMap}
+                    />
                   </>
                 ) : (
                   <div style={{ padding: '20px 0', color: '#94a3b8', fontStyle: 'italic' }}>

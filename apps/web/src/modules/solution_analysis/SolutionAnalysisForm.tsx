@@ -5,6 +5,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { Button } from '../../components/ui/Button';
 import { AddItemsModal } from './AddItemsModal';
 import { PrintReportModal } from './PrintReportModal';
+import { DEFAULT_REPORT_CONFIG, ReportConfigModal, type ReportPrintConfig } from './ReportConfigModal';
 import {
   GitCompare, Plus, Trash2, ArrowLeft, Save,
   TrendingUp, TrendingDown, AlertTriangle, Printer, Pencil
@@ -148,7 +149,9 @@ export function SolutionAnalysisForm() {
   const [saving, setSaving] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<AnalysisItem | null>(null);
+  const [isConfigOpen, setIsConfigOpen] = useState(false);
   const [isPrintOpen, setIsPrintOpen] = useState(false);
+  const [reportConfig, setReportConfig] = useState<ReportPrintConfig>(DEFAULT_REPORT_CONFIG);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [error, setError] = useState('');
 
@@ -350,7 +353,7 @@ export function SolutionAnalysisForm() {
                 <Button
                   size="sm"
                   variant="outline"
-                  onClick={() => setIsPrintOpen(true)}
+                  onClick={() => setIsConfigOpen(true)}
                   className="gap-1.5"
                 >
                   <Printer className="w-4 h-4" />
@@ -587,11 +590,28 @@ export function SolutionAnalysisForm() {
         />
       )}
 
+      {/* Report Config Modal */}
+      <ReportConfigModal
+        isOpen={isConfigOpen}
+        isKitsAnalysis={Boolean(
+          analise &&
+            (['KITS', 'KITS_VENDA', 'KITS_LOCACAO', 'KITS_INSTALACAO'].includes(analise.tipo_analise) ||
+              analise.items.some((i) => (i as any).kit_a_id || (i as any).kit_b_id || (i as any).kit_c_id))
+        )}
+        onClose={() => setIsConfigOpen(false)}
+        onConfirm={(cfg) => {
+          setReportConfig(cfg);
+          setIsConfigOpen(false);
+          setIsPrintOpen(true);
+        }}
+      />
+
       {/* Print Report Modal */}
       <PrintReportModal
         isOpen={isPrintOpen}
         onClose={() => setIsPrintOpen(false)}
         analise={analise}
+        config={reportConfig}
       />
     </div>
   );
