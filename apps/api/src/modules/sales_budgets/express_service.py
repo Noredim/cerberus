@@ -317,7 +317,8 @@ def calculate_express_pricing(
         base_desp_op = _d(summary.get("valor_despesa_operacional_loc") or 0.0)
         valor_despesa_operacional = _round2(base_desp_op * ratio * Decimal(qtd))
 
-    despesa_operacional_percentual = _round2((valor_despesa_operacional / valor_total_final) * Decimal("100.0")) if valor_total_final > 0 else Decimal("0.0")
+    if is_venda and valor_total_final > 0:
+        despesa_operacional_percentual = _round2((valor_despesa_operacional / valor_total_final) * Decimal("100.0"))
     valor_despesas_venda = _round2(valor_comissao_liquida + valor_despesa_operacional)
     despesas_venda_percentual = _round2((valor_despesas_venda / valor_total_final) * Decimal("100.0")) if valor_total_final > 0 else Decimal("0.0")
 

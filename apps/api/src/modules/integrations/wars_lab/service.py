@@ -382,6 +382,104 @@ class WarsLabIntegrationService:
         return db.query(User).filter(User.tenant_id == tenant_id, User.is_active == True).first()
 
     @staticmethod
+    def _lookup_cnpj_for_customer(db: Session, cnpj_digits: str) -> Optional[Dict[str, Any]]:
+        """Busca dados cadastrais de CNPJ na base local (cnpj_public), cache ou ReceitaWS."""
+        if len(cnpj_digits) != 14:
+            return None
+
+        # 1. Base local ETL (cnpj_public)
+        try:
+            from sqlalchemy import text
+            row = db.execute(
+                text("""
+                    SELECT emp.razao_social, e.nome_fantasia, e.uf, e.municipio_ibge,
+                           e.cep, e.logradouro, e.numero, e.complemento, e.bairro,
+                           e.ddd1, e.telefone1, e.email
+                    FROM cnpj_public.estabelecimentos e
+                    JOIN cnpj_public.empresas emp ON e.cnpj_basico = emp.cnpj_basico
+                    WHERE e.cnpj = :cnpj
+                    LIMIT 1
+                """),
+                {"cnpj": cnpj_digits},
+            ).mappings().first()
+            if row and (row.get("razao_social") or row.get("nome_fantasia")):
+                ddd = (row.get("ddd1") or "").strip()
+                tel = (row.get("telefone1") or "").strip()
+                telefone = f"{ddd}{tel}" if (ddd or tel) else None
+                return {
+                    "razao_social": (row.get("razao_social") or row.get("nome_fantasia") or "").strip(),
+                    "nome_fantasia": (row.get("nome_fantasia") or "").strip() or None,
+                    "uf": (row.get("uf") or "").strip().upper() or None,
+                    "municipio_ibge": (row.get("municipio_ibge") or "").strip() or None,
+                    "cep": _only_digits(row.get("cep")) or None,
+                    "logradouro": (row.get("logradouro") or "").strip() or None,
+                    "numero": (row.get("numero") or "").strip() or None,
+                    "complemento": (row.get("complemento") or "").strip() or None,
+                    "bairro": (row.get("bairro") or "").strip() or None,
+                    "telefone": telefone,
+                    "email": (row.get("email") or "").strip() or None,
+                    "rfb_raw_json": None,
+                }
+        except Exception:
+            pass
+
+        # 2. Cache local (CnpjQueryCache)
+        try:
+            from src.modules.companies.models import CnpjQueryCache
+            cached = db.query(CnpjQueryCache).filter(CnpjQueryCache.cnpj == cnpj_digits).first()
+            raw = (cached.raw_body_json or cached.mapped_body_json) if cached else None
+            if isinstance(raw, dict):
+                razao = (raw.get("nome") or raw.get("razaoSocial") or raw.get("fantasia") or raw.get("nomeFantasia") or "").strip()
+                if razao and razao.upper() != "ERROR":
+                    return {
+                        "razao_social": razao,
+                        "nome_fantasia": (raw.get("fantasia") or raw.get("nomeFantasia") or "").strip() or None,
+                        "uf": (raw.get("uf") or "").strip().upper() or None,
+                        "municipio_ibge": None,
+                        "cep": _only_digits(raw.get("cep")) or None,
+                        "logradouro": (raw.get("logradouro") or "").strip() or None,
+                        "numero": (raw.get("numero") or "").strip() or None,
+                        "complemento": (raw.get("complemento") or "").strip() or None,
+                        "bairro": (raw.get("bairro") or "").strip() or None,
+                        "telefone": (raw.get("telefone") or "").strip() or None,
+                        "email": (raw.get("email") or "").strip() or None,
+                        "rfb_raw_json": raw if cached.raw_body_json else None,
+                    }
+        except Exception:
+            pass
+
+        # 3. ReceitaWS
+        try:
+            with httpx.Client(timeout=4.0) as client:
+                resp = client.get(
+                    f"https://www.receitaws.com.br/v1/cnpj/{cnpj_digits}",
+                    headers={"User-Agent": "Cerberus-WarsLab/1.0"},
+                )
+                if resp.is_success:
+                    data = resp.json()
+                    if isinstance(data, dict) and str(data.get("status", "")).upper() != "ERROR":
+                        razao = (data.get("nome") or data.get("fantasia") or "").strip()
+                        if razao:
+                            return {
+                                "razao_social": razao,
+                                "nome_fantasia": (data.get("fantasia") or "").strip() or None,
+                                "uf": (data.get("uf") or "").strip().upper() or None,
+                                "municipio_ibge": None,
+                                "cep": _only_digits(data.get("cep")) or None,
+                                "logradouro": (data.get("logradouro") or "").strip() or None,
+                                "numero": (data.get("numero") or "").strip() or None,
+                                "complemento": (data.get("complemento") or "").strip() or None,
+                                "bairro": (data.get("bairro") or "").strip() or None,
+                                "telefone": (data.get("telefone") or "").strip() or None,
+                                "email": (data.get("email") or "").strip() or None,
+                                "rfb_raw_json": data,
+                            }
+        except Exception:
+            pass
+
+        return None
+
+    @staticmethod
     def _resolve_customer(
         db: Session,
         tenant_id: str,
@@ -389,14 +487,60 @@ class WarsLabIntegrationService:
     ) -> Tuple[Optional[UUID], Optional[str]]:
         if not cliente:
             return None, "Cliente Wars Lab"
-        doc_digits = _only_digits(cliente.documento)
+        doc_digits = _only_digits(getattr(cliente, "documento", None))
         if doc_digits:
             # Busca por CNPJ/CPF exato (com ou sem máscara)
             candidates = db.query(Customer).filter(Customer.tenant_id == tenant_id).all()
             for c in candidates:
                 if _only_digits(c.cnpj) == doc_digits:
                     return c.id, None
-        return None, (cliente.nome or "Cliente Wars Lab").strip()
+
+            # Se for CNPJ (14 dígitos) e não existir cadastro, tenta consultar e cadastrar automaticamente
+            if len(doc_digits) == 14:
+                info = WarsLabIntegrationService._lookup_cnpj_for_customer(db, doc_digits)
+                if info and info.get("razao_social"):
+                    from src.modules.catalog.models import City, State
+                    uf = info.get("uf") or (getattr(cliente, "uf", None) or "").strip().upper() or None
+                    state_obj = db.query(State).filter(State.sigla == uf).first() if uf else None
+                    city_obj = None
+                    if info.get("municipio_ibge"):
+                        city_obj = db.query(City).filter(City.ibge_code == info["municipio_ibge"]).first()
+                    if not city_obj and state_obj and getattr(cliente, "cidade", None):
+                        city_obj = (
+                            db.query(City)
+                            .filter(City.state_id == state_obj.id, City.nome.ilike(cliente.cidade.strip()))
+                            .first()
+                        )
+
+                    new_customer = Customer(
+                        tenant_id=tenant_id,
+                        company_id=None,  # Visível para todas as empresas do tenant
+                        cnpj=doc_digits,  # Formato predominante na base (somente dígitos)
+                        razao_social=info["razao_social"],
+                        nome_fantasia=info.get("nome_fantasia"),
+                        tipo="PRIVADO",
+                        email=info.get("email") or getattr(cliente, "email", None) or None,
+                        telefone=info.get("telefone") or getattr(cliente, "telefone", None) or None,
+                        cep=info.get("cep") or _only_digits(getattr(cliente, "cep", None)) or None,
+                        logradouro=info.get("logradouro") or getattr(cliente, "endereco", None) or None,
+                        numero=info.get("numero"),
+                        complemento=info.get("complemento"),
+                        bairro=info.get("bairro"),
+                        state_id=state_obj.id if state_obj else None,
+                        municipality_id=city_obj.id if city_obj else None,
+                        municipio_ibge=info.get("municipio_ibge"),
+                    )
+                    db.add(new_customer)
+                    db.flush()
+                    if info.get("rfb_raw_json"):
+                        try:
+                            from src.modules.ibscbs.rfb_enrichment_service import apply_receitaws_to_customer
+                            apply_receitaws_to_customer(db, new_customer, info["rfb_raw_json"], commit=False)
+                        except Exception:
+                            pass
+                    return new_customer.id, None
+
+        return None, (getattr(cliente, "nome", None) or "Cliente Wars Lab").strip()
 
     @staticmethod
     def _distribute_unit_prices(
@@ -450,6 +594,7 @@ class WarsLabIntegrationService:
         existing_link = (
             db.query(WarsLabOpportunity)
             .filter(
+                WarsLabOpportunity.tenant_id == cfg.tenant_id,
                 WarsLabOpportunity.company_id == cfg.company_id,
                 WarsLabOpportunity.id_externo == payload.projeto.id_externo,
             )
@@ -483,6 +628,7 @@ class WarsLabIntegrationService:
             existing_link = (
                 db.query(WarsLabOpportunity)
                 .filter(
+                    WarsLabOpportunity.tenant_id == cfg.tenant_id,
                     WarsLabOpportunity.company_id == cfg.company_id,
                     WarsLabOpportunity.oportunidade_codigo == payload.oportunidade_id.strip(),
                 )
@@ -522,6 +668,10 @@ class WarsLabIntegrationService:
 
             # 4. Criar/Limpar kits vinculados ao SalesBudget e executar save_express_sale
             budget_id = existing_link.sales_budget_id if existing_link else None
+            if budget_id:
+                existing_budget = db.query(SalesBudget).filter(SalesBudget.id == budget_id).first()
+                if not existing_budget:
+                    budget_id = None
             if budget_id:
                 old_kits = db.query(OpportunityKit).filter(OpportunityKit.sales_budget_id == budget_id).all()
                 for ok in old_kits:
@@ -706,6 +856,8 @@ class WarsLabIntegrationService:
                     oportunidade_codigo=saved_budget.numero_orcamento,
                 )
                 db.add(existing_link)
+            else:
+                existing_link.sales_budget_id = saved_budget.id
 
             existing_link.oportunidade_codigo = saved_budget.numero_orcamento
             existing_link.projeto_nome = payload.projeto.nome
