@@ -2150,6 +2150,9 @@ class OpportunityKitService:
         kit = self.get_kit(kit_id, tenant_id, company_id)
         if not kit:
             return None
+
+        # Serialize concurrent updates to the same kit row to prevent duplicate items
+        self.db.query(OpportunityKit.id).filter(OpportunityKit.id == kit.id).with_for_update().first()
             
         # Check if updating a global catalog kit from an opportunity context
         is_global = (kit.sales_budget_id is None and kit.sales_proposal_id is None and kit.licitacao_id is None)
@@ -2742,5 +2745,58 @@ class OpportunityKitService:
             "total_linked": linked_count,
             "team_name": team.nome
         }
+
+    def deduplicate_kit_items(self, kit_ids: Optional[List[str]] = None) -> dict:
+        """Remove duplicate items from OpportunityKits and recalculate affected kit financials."""
+        query = self.db.query(OpportunityKit)
+        if kit_ids:
+            query = query.filter(OpportunityKit.id.in_(kit_ids))
+
+        kits = query.all()
+        affected_kits = []
+        total_removed = 0
+
+        for kit in kits:
+            seen = set()
+            removed = 0
+            for item in sorted(kit.items or [], key=lambda x: str(x.id)):
+                key = (
+                    item.tipo_item,
+                    str(item.product_id) if item.product_id else None,
+                    str(item.own_service_id) if item.own_service_id else None,
+                    str(item.hst_service_id) if item.hst_service_id else None,
+                    item.descricao_item,
+                    float(item.quantidade_no_kit or 0),
+                )
+                if key in seen:
+                    self.db.delete(item)
+                    removed += 1
+                else:
+                    seen.add(key)
+
+            if removed > 0:
+                total_removed += removed
+                self.db.flush()
+                self.db.refresh(kit)
+                fin = self.calculate_financials(kit, str(kit.tenant_id))
+                self._populate_kit_financial_columns(kit, fin)
+                affected_kits.append({
+                    "kit_id": str(kit.id),
+                    "nome_kit": kit.nome_kit,
+                    "removed": removed,
+                    "remaining_items": len(kit.items or []),
+                    "venda_total": float(kit.venda_total or 0),
+                    "custo_total": float(kit.custo_total or 0),
+                })
+
+        if total_removed > 0:
+            self.db.commit()
+
+        return {
+            "affected_kits_count": len(affected_kits),
+            "total_removed": total_removed,
+            "affected_kits": affected_kits,
+        }
+
 
 

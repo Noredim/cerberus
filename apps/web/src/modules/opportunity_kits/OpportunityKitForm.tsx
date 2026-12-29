@@ -432,6 +432,8 @@ export const OpportunityKitForm = ({
   const [policiesLoaded, setPoliciesLoaded] = useState(false);
   const [activePolicy, setActivePolicy] = useState<any>(null);
   const isInitialLoad = useRef(!!kitId);
+  const [isSaving, setIsSaving] = useState(false);
+  const savingRef = useRef(false);
   const [alertMessage, setAlertMessage] = useState<string | null>(null);
   // Rich context for the policy violation modal
   const [policyAlert, setPolicyAlert] = useState<{
@@ -1230,6 +1232,8 @@ export const OpportunityKitForm = ({
   };
 
   const onSubmit = async () => {
+    if (savingRef.current) return;
+
     if (!allowedTypes.includes(form.tipo_contrato)) {
       const typeLabels: Record<string, string> = {
         LOCACAO: 'Locação',
@@ -1273,6 +1277,8 @@ export const OpportunityKitForm = ({
       }
     }
 
+    savingRef.current = true;
+    setIsSaving(true);
     try {
       const payload = sanitizePayload(form);
       let savedKit = null;
@@ -1314,6 +1320,9 @@ export const OpportunityKitForm = ({
       } else {
         setAlertMessage("Erro ao salvar kit. Verifique se o prazo de carência não é maior que o de contrato.");
       }
+    } finally {
+      savingRef.current = false;
+      setIsSaving(false);
     }
   };
 
@@ -1463,9 +1472,9 @@ export const OpportunityKitForm = ({
               Imprimir Kit Analítico
             </Button>
           )}
-          <Button variant="primary" size="lg" onClick={onSubmit}>
+          <Button variant="primary" size="lg" type="button" onClick={onSubmit} disabled={isSaving}>
             <Save className="w-5 h-5 mr-2" />
-            Salvar Kit de Oportunidade
+            {isSaving ? 'Salvando...' : 'Salvar Kit de Oportunidade'}
           </Button>
         </div>
       </div>
