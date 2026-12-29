@@ -444,6 +444,10 @@ class ExpressKitPricingResponse(BaseModel):
     fator_limite_politica: Optional[Decimal] = None
     requer_aprovacao: bool = False
     motivo_aprovacao: Optional[str] = None
+    valor_instalacao: Decimal = Decimal("0.0")
+    instalacao_inclusa: bool = False
+    valor_produtos: Decimal = Decimal("0.0")
+    valor_servicos_instalacao: Decimal = Decimal("0.0")
 
 
 class ExpressSaleItemInput(BaseModel):

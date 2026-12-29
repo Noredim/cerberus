@@ -891,11 +891,31 @@ def build_commercial_proposal_full(budget: SalesBudget, db: Session) -> dict:
     # Verificar itens avulsos de venda (sem kit vinculado)
     standalone_venda_items = [item for item in (budget.items or []) if not item.opportunity_kit_id]
 
-    has_venda = bool(venda_kits or standalone_venda_items)
-    has_instalacao = bool(instalacao_kits or any(
-        (getattr(rit, "is_kit_instalacao", False) or getattr(rit, "tipo_contrato_kit", None) == "INSTALACAO")
+    def _is_service_kit_item(it_obj: Any) -> bool:
+        tipo_ent = str(getattr(it_obj, "tipo_item", "") or "").upper()
+        prod_tipo = str(getattr(getattr(it_obj, "product", None), "tipo", "") or "").upper()
+        return tipo_ent == "SERVICO_PROPRIO" or prod_tipo in ("SERVICO", "SERVICO_PROPRIO")
+
+    has_mixed_venda_service = any(
+        any(_is_service_kit_item(it) for it in (k.items or []))
+        for k in venda_kits
+    )
+    has_locacao_instalacao = any(
+        float(getattr(rit, "valor_instalacao_item", None) or getattr(rit, "kit_vlr_instal_calc", None) or 0) > 0
         for rit in (budget.rental_items or [])
-    ))
+        if not (getattr(rit, "is_kit_instalacao", False) or getattr(rit, "tipo_contrato_kit", None) == "INSTALACAO")
+    )
+
+    has_venda = bool(venda_kits or standalone_venda_items)
+    has_instalacao = bool(
+        instalacao_kits
+        or has_mixed_venda_service
+        or has_locacao_instalacao
+        or any(
+            (getattr(rit, "is_kit_instalacao", False) or getattr(rit, "tipo_contrato_kit", None) == "INSTALACAO")
+            for rit in (budget.rental_items or [])
+        )
+    )
     has_locacao = bool(locacao_kits)
 
     # ── SEÇÃO 1: VENDA DE PRODUTOS ──
@@ -971,7 +991,12 @@ def build_commercial_proposal_full(budget: SalesBudget, db: Session) -> dict:
                     summary_by_prod[str(summ["product_id"])] = summ
 
             rows_items = ""
+            kit_prod_total = 0.0
+            kit_has_service = any(_is_service_kit_item(it) for it in (k.items or []))
+            kit_has_product = any(not _is_service_kit_item(it) for it in (k.items or []))
             for it in k.items:
+                if kit_has_service and kit_has_product and _is_service_kit_item(it):
+                    continue
                 prod = it.product
                 cod = prod.codigo if prod else "-"
                 nm = prod.nome if prod else (it.descricao_item or "Produto")
@@ -979,6 +1004,7 @@ def build_commercial_proposal_full(budget: SalesBudget, db: Session) -> dict:
                 summ = summary_by_prod.get(str(it.id)) or (summary_by_prod.get(str(it.product_id)) if it.product_id else None)
                 if summ:
                     qtd_item = float(summ.get("quantidade_no_kit", it.quantidade_no_kit or 1.0)) * qtd_kit
+                    kit_prod_total += float(summ.get("venda_total_item") or 0.0) * qtd_kit
                 else:
                     qtd_item = float(it.quantidade_no_kit or 1.0) * qtd_kit
 
@@ -989,6 +1015,15 @@ def build_commercial_proposal_full(budget: SalesBudget, db: Session) -> dict:
                     <td style="padding: 7px 10px; text-align: center; color: #334155;">{int(qtd_item) if qtd_item.is_integer() else f'{qtd_item:.2f}'}</td>
                 </tr>
                 """
+            if kit_has_service and kit_has_product and kit_prod_total > 0 and tot_kit > 0:
+                # Ajusta total da seção de produtos apenas para a parcela de produtos quando houver serviço separado
+                sum_all_items = sum(float(sm.get("venda_total_item") or 0.0) for sm in item_summaries) * qtd_kit
+                if sum_all_items > 0:
+                    display_prod_kit = tot_kit * (kit_prod_total / sum_all_items)
+                    total_venda_geral = total_venda_geral - tot_kit + display_prod_kit
+                    tot_kit = display_prod_kit
+            if not rows_items:
+                continue
 
             venda_tables += f"""
             <div class="proposal-kit-block" style="margin-bottom: 10px; page-break-inside: avoid; break-inside: avoid; border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden;">
@@ -1206,6 +1241,68 @@ def build_commercial_proposal_full(budget: SalesBudget, db: Session) -> dict:
                 <td style="padding: 7px 10px; text-align: center; color: #334155;">{int(qtd_inst) if qtd_inst.is_integer() else f'{qtd_inst:.2f}'}</td>
                 <td style="padding: 7px 10px; text-align: right; color: #334155;">{format_currency(unit_inst)}</td>
                 <td style="padding: 7px 10px; text-align: right; font-weight: 600; color: #0f172a;">{format_currency(tot_inst)}</td>
+            </tr>
+            """
+
+        # Serviços de Instalação embutidos/mistos dentro de Kits de Venda (Produto + Serviço no mesmo kit)
+        for k in venda_kits:
+            if str(k.id) in processed_venda_kit_ids:
+                continue
+            service_items = [it for it in (k.items or []) if _is_service_kit_item(it)]
+            if not service_items:
+                continue
+            try:
+                fin = kit_service.calculate_financials(k, tenant_id=budget.tenant_id, sales_budget_id=str(budget.id))
+                item_summaries = fin.get("item_summaries", [])
+            except Exception:
+                item_summaries = []
+            b_item = next((it for it in (budget.items or []) if str(it.opportunity_kit_id) == str(k.id)), None)
+            qtd_kit = float(b_item.quantidade if b_item and b_item.quantidade is not None else (k.quantidade_kits or 1))
+            summary_by_id = {str(sm["id"]): sm for sm in item_summaries if sm.get("id")}
+            for it in service_items:
+                sm = summary_by_id.get(str(it.id))
+                qtd_srv = float((sm.get("quantidade_no_kit") if sm else None) or it.quantidade_no_kit or 1.0) * qtd_kit
+                tot_srv = float((sm.get("venda_total_item") if sm else 0.0) or 0.0) * qtd_kit
+                unit_srv = (tot_srv / qtd_srv) if qtd_srv > 0 else 0.0
+                srv_name = (
+                    it.own_service.nome_servico
+                    if getattr(it, "own_service", None)
+                    else (it.product.nome if getattr(it, "product", None) else (it.descricao_item or "Serviço de Instalação"))
+                )
+                total_instalacao_geral += tot_srv
+                rows_inst += f"""
+                <tr style="border-bottom: 1px solid #e2e8f0;">
+                    <td style="padding: 7px 10px; font-weight: 600; color: #1e293b;">Serviço de Instalação — {srv_name} <span style="font-size: 10px; font-weight: normal; color: #64748b;">(Kit: {k.nome_kit})</span></td>
+                    <td style="padding: 7px 10px; text-align: center; color: #334155;">{int(qtd_srv) if qtd_srv.is_integer() else f'{qtd_srv:.2f}'}</td>
+                    <td style="padding: 7px 10px; text-align: right; color: #334155;">{format_currency(unit_srv)}</td>
+                    <td style="padding: 7px 10px; text-align: right; font-weight: 600; color: #0f172a;">{format_currency(tot_srv)}</td>
+                </tr>
+                """
+
+        # Instalação vinculada a Kits de Recorrência Mensal (Locação / Comodato)
+        for k in locacao_kits:
+            r_item = next((rit for rit in (budget.rental_items or []) if str(rit.opportunity_kit_id) == str(k.id)), None)
+            if not r_item:
+                continue
+            qtd_inst = float(r_item.quantidade or 1)
+            inst_embutida = bool(getattr(k, "instalacao_inclusa", False))
+            inst_val_unit = float(
+                getattr(r_item, "valor_instalacao_item", None)
+                or getattr(r_item, "kit_vlr_instal_calc", None)
+                or 0.0
+            )
+            if inst_val_unit <= 0:
+                continue
+            tot_inst_loc = inst_val_unit * qtd_inst
+            if not inst_embutida:
+                total_instalacao_geral += tot_inst_loc
+            badge_embutida = ' <span style="font-size: 10px; font-weight: normal; color: #64748b;">(Inclusa na mensalidade)</span>' if inst_embutida else ''
+            rows_inst += f"""
+            <tr style="border-bottom: 1px solid #e2e8f0;">
+                <td style="padding: 7px 10px; font-weight: 600; color: #1e293b;">Serviço de Instalação — {k.nome_kit}{badge_embutida}</td>
+                <td style="padding: 7px 10px; text-align: center; color: #334155;">{int(qtd_inst) if qtd_inst.is_integer() else f'{qtd_inst:.2f}'}</td>
+                <td style="padding: 7px 10px; text-align: right; color: #334155;">{format_currency(inst_val_unit)}</td>
+                <td style="padding: 7px 10px; text-align: right; font-weight: 600; color: #0f172a;">{format_currency(tot_inst_loc)}{' *' if inst_embutida else ''}</td>
             </tr>
             """
 

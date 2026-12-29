@@ -247,7 +247,7 @@ def render_express_proposal_bundle(
     # Calculate totals summary strictly separated by Kit Contract Type:
     # - VENDA_EQUIPAMENTOS -> Venda (única)
     # - INSTALACAO         -> Instalação (única, separada de recorrência)
-    # - LOCACAO / COMODATO -> Recorrência Mensal (/mês)
+    # - LOCACAO / COMODATO -> Recorrência Mensal (/mês) + eventual Instalação separada
     total_venda = sum((Decimal(str(it.total_venda or 0)) for it in (budget.items or [])), Decimal("0.00"))
     total_instalacao = Decimal("0.00")
     total_mensal = Decimal("0.00")
@@ -270,6 +270,11 @@ def render_express_proposal_bundle(
             total_instalacao += ri_total
         else:
             total_mensal += ri_total
+            # Se o kit de locação/comodato tiver instalação não embutida na mensalidade, soma em Instalação
+            if not bool(getattr(kit_obj, "instalacao_inclusa", False)):
+                inst_extra = Decimal(str(getattr(ri, "valor_instalacao_item", None) or getattr(ri, "kit_vlr_instal_calc", None) or 0))
+                if inst_extra > 0:
+                    total_instalacao += inst_extra * ri_qty
 
     parts_total = []
     if total_venda > 0:

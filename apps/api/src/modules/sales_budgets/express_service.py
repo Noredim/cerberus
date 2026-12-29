@@ -333,6 +333,31 @@ def calculate_express_pricing(
     margem_estimada = _round2((lucro_unitario / valor_unitario_final) * Decimal("100.0")) if valor_unitario_final > 0 else Decimal("0.0")
     valor_comissao_estimada = valor_comissao_bruta
 
+    # Separação Produto vs Serviço / Instalação do Kit
+    instalacao_inclusa_flag = bool(getattr(kit, "instalacao_inclusa", False))
+    raw_inst_kit = _d(summary.get("valor_venda_instalacao") or summary.get("vlr_instal_calc") or 0.0)
+    valor_instalacao_total = _round2(raw_inst_kit * Decimal(qtd)) if not is_venda else Decimal("0.0")
+
+    item_summaries = fin.get("item_summaries") or []
+    raw_prods = sum(
+        (_d(it_s.get("venda_total_item") or 0.0) for it_s in item_summaries if str(it_s.get("tipo_item") or "").upper() not in ("SERVICO", "SERVICO_PROPRIO") and str(it_s.get("tipo_item_entity") or "").upper() != "SERVICO_PROPRIO"),
+        Decimal("0.0"),
+    )
+    raw_servs = sum(
+        (_d(it_s.get("venda_total_item") or 0.0) for it_s in item_summaries if str(it_s.get("tipo_item") or "").upper() in ("SERVICO", "SERVICO_PROPRIO") or str(it_s.get("tipo_item_entity") or "").upper() == "SERVICO_PROPRIO"),
+        Decimal("0.0"),
+    )
+    ratio_item = (valor_total_final / (valor_unitario_base * Decimal(qtd))) if (valor_unitario_base > 0 and qtd > 0) else Decimal("1.0")
+    if is_venda:
+        valor_produtos_total = _round2(raw_prods * ratio_item * Decimal(qtd))
+        valor_servicos_total = _round2(raw_servs * ratio_item * Decimal(qtd))
+        if kit.tipo_contrato == "INSTALACAO" and valor_servicos_total == 0:
+            valor_servicos_total = valor_total_final
+            valor_produtos_total = Decimal("0.0")
+    else:
+        valor_produtos_total = _round2(valor_total_final)
+        valor_servicos_total = valor_instalacao_total
+
     return ExpressKitPricingResponse(
         opportunity_kit_id=kit.id,
         nome_kit=kit.nome_kit,
@@ -366,7 +391,11 @@ def calculate_express_pricing(
         nome_politica=nome_politica,
         fator_limite_politica=fator_limite_politica,
         requer_aprovacao=requer_aprovacao,
-        motivo_aprovacao=motivo_aprovacao
+        motivo_aprovacao=motivo_aprovacao,
+        valor_instalacao=valor_instalacao_total,
+        instalacao_inclusa=instalacao_inclusa_flag,
+        valor_produtos=valor_produtos_total,
+        valor_servicos_instalacao=valor_servicos_total,
     )
 
 
@@ -709,7 +738,12 @@ def save_express_sale(
                 kit_comissao=_round2(pricing.valor_comissao_liquida / qtd_dec),
                 kit_perc_comissao=pricing.comissao_percentual,
                 kit_despesas_adm=_round2(_d(kit_sum.get("vlt_despesas_adm") or 0.0) * mensal_scale),
-                kit_vlr_instal_calc=_d(kit_sum.get("vlr_instal_calc") or 0.0),
+                kit_vlr_instal_calc=_d(kit_sum.get("vlr_instal_calc") or kit_sum.get("valor_venda_instalacao") or 0.0),
+                valor_instalacao_item=(
+                    _d(kit_sum.get("valor_venda_instalacao") or 0.0)
+                    if not bool(getattr(cloned_kit, "instalacao_inclusa", False)) and _d(kit_sum.get("valor_venda_instalacao") or 0.0) > 0
+                    else Decimal("0.0")
+                ),
                 kit_parcela_locacao=_round2(_d(kit_sum.get("valor_parcela_locacao") or 0.0) * mensal_scale),
                 kit_venda_unit_monitoramento=_round2(_d(kit_sum.get("venda_unit_monitoramento") or 0.0) * mensal_scale),
                 custo_aquisicao_unit=pricing.custo_unitario,
@@ -744,7 +778,11 @@ def save_express_sale(
             "acrescimo_percentual": float(pricing.acrescimo_percentual),
             "comissao_percentual": float(pricing.comissao_percentual),
             "nome_politica": pricing.nome_politica,
-            "valor_total": float(pricing.valor_total_final)
+            "valor_total": float(pricing.valor_total_final),
+            "valor_instalacao": float(pricing.valor_instalacao),
+            "instalacao_inclusa": bool(pricing.instalacao_inclusa),
+            "valor_produtos": float(pricing.valor_produtos),
+            "valor_servicos_instalacao": float(pricing.valor_servicos_instalacao),
         })
 
     budget.valor_total = total_budget_value

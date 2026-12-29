@@ -80,6 +80,10 @@ interface ExpressItemRow {
   fator_limite_politica?: number | null;
   requer_aprovacao: boolean;
   motivo_aprovacao?: string | null;
+  valor_instalacao?: number;
+  instalacao_inclusa?: boolean;
+  valor_produtos?: number;
+  valor_servicos_instalacao?: number;
   origem_preco?: 'VALOR_FINAL' | 'DESCONTO' | 'ACRESCIMO' | 'TABELA';
   isCalculating?: boolean;
 }
@@ -1716,6 +1720,27 @@ export function ExpressSalesForm() {
 
   const totalVenda = vendaItems.reduce((acc, curr) => acc + curr.valor_total_final, 0);
   const totalRecorrencia = recorrenciaItems.reduce((acc, curr) => acc + curr.valor_total_final, 0);
+  const totalInstalacaoSeparada = items.reduce((acc, curr) => {
+    if (curr.tipo_contrato === 'INSTALACAO') return acc + curr.valor_total_final;
+    if (isRecorrencia(curr.tipo_contrato)) {
+      return acc + (!curr.instalacao_inclusa ? Number(curr.valor_instalacao || 0) : 0);
+    }
+    if (Number(curr.valor_produtos || 0) > 0 && Number(curr.valor_servicos_instalacao || 0) > 0) {
+      return acc + Number(curr.valor_servicos_instalacao || 0);
+    }
+    return acc;
+  }, 0);
+  const totalInstalacaoEmbutida = recorrenciaItems.reduce(
+    (acc, curr) => acc + (curr.instalacao_inclusa ? Number(curr.valor_instalacao || 0) : 0),
+    0
+  );
+  const totalProdutosVenda = Math.max(0, totalVenda - items.reduce((acc, curr) => {
+    if (curr.tipo_contrato === 'INSTALACAO') return acc + curr.valor_total_final;
+    if (!isRecorrencia(curr.tipo_contrato) && Number(curr.valor_produtos || 0) > 0 && Number(curr.valor_servicos_instalacao || 0) > 0) {
+      return acc + Number(curr.valor_servicos_instalacao || 0);
+    }
+    return acc;
+  }, 0));
   const totalDespesasVenda = items.reduce((acc, curr) => acc + (curr.valor_despesas_venda ?? curr.valor_comissao_estimada), 0);
   const totalQtdVenda = vendaItems.reduce((acc, curr) => acc + curr.quantidade, 0);
   const totalQtdRecorrencia = recorrenciaItems.reduce((acc, curr) => acc + curr.quantidade, 0);
@@ -3309,8 +3334,21 @@ export function ExpressSalesForm() {
                         </h4>
                       </div>
 
-                      <div className="flex items-center gap-2 text-xs text-text-muted">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-text-muted">
                         <span>{isRec ? 'Mensalidade Tabela' : 'Preço Tabela'}: <strong className="text-text-primary font-semibold">{formatCurrency(item.valor_unitario_base)}</strong></span>
+                        {isRec && Number(item.valor_instalacao || 0) > 0 && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20 font-medium text-[11px]">
+                            Instalação: <strong>{formatCurrency(Number(item.valor_instalacao || 0))}</strong>
+                            <span className="opacity-80">
+                              ({item.instalacao_inclusa ? 'Embutida na mensalidade' : 'Cobrada à parte'})
+                            </span>
+                          </span>
+                        )}
+                        {!isRec && Number(item.valor_produtos || 0) > 0 && Number(item.valor_servicos_instalacao || 0) > 0 && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-500/20 font-medium text-[11px]">
+                            Produtos: <strong>{formatCurrency(Number(item.valor_produtos || 0))}</strong> • Serviço de Instalação: <strong>{formatCurrency(Number(item.valor_servicos_instalacao || 0))}</strong>
+                          </span>
+                        )}
                       </div>
                     </div>
 
@@ -3552,10 +3590,30 @@ export function ExpressSalesForm() {
             </h3>
 
             <div className="space-y-2.5 text-sm border-b border-border-subtle pb-4">
-              <div className="flex justify-between text-text-muted">
-                <span>Subtotal Venda (Kits):</span>
-                <span className="font-semibold text-text-primary">{formatCurrency(totalVenda)}</span>
-              </div>
+              {totalProdutosVenda > 0 && (
+                <div className="flex justify-between text-text-muted">
+                  <span>Subtotal Produtos (Venda):</span>
+                  <span className="font-semibold text-text-primary">{formatCurrency(totalProdutosVenda)}</span>
+                </div>
+              )}
+              {totalInstalacaoSeparada > 0 && (
+                <div className="flex justify-between text-text-muted">
+                  <span>Subtotal Serviço de Instalação:</span>
+                  <span className="font-semibold text-amber-600 dark:text-amber-400">{formatCurrency(totalInstalacaoSeparada)}</span>
+                </div>
+              )}
+              {totalInstalacaoEmbutida > 0 && (
+                <div className="flex justify-between text-text-muted">
+                  <span>Instalação (Embutida na Recorrência):</span>
+                  <span className="font-semibold text-amber-600 dark:text-amber-400">{formatCurrency(totalInstalacaoEmbutida)}</span>
+                </div>
+              )}
+              {totalProdutosVenda === 0 && totalInstalacaoSeparada === 0 && (
+                <div className="flex justify-between text-text-muted">
+                  <span>Subtotal Venda (Kits):</span>
+                  <span className="font-semibold text-text-primary">{formatCurrency(totalVenda)}</span>
+                </div>
+              )}
               <div className="flex justify-between text-text-muted">
                 <span>Subtotal Recorrência Mensal:</span>
                 <span className="font-semibold text-indigo-600 dark:text-indigo-400">{formatCurrency(totalRecorrencia)}/mês</span>
