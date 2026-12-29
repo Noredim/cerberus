@@ -891,7 +891,7 @@ def build_commercial_proposal_full(budget: SalesBudget, db: Session) -> dict:
     # Verificar itens avulsos de venda (sem kit vinculado)
     standalone_venda_items = [item for item in (budget.items or []) if not item.opportunity_kit_id]
 
-    def _is_service_kit_item(it_obj: Any) -> bool:
+    def _is_service_kit_item(it_obj) -> bool:
         tipo_ent = str(getattr(it_obj, "tipo_item", "") or "").upper()
         prod_tipo = str(getattr(getattr(it_obj, "product", None), "tipo", "") or "").upper()
         return tipo_ent == "SERVICO_PROPRIO" or prod_tipo in ("SERVICO", "SERVICO_PROPRIO")
