@@ -494,6 +494,8 @@ class OpportunityKitService:
         custo_aquisicao_kit = Decimal("0.0")
         custo_aquisicao_produtos = Decimal("0.0")
         custo_aquisicao_servicos = Decimal("0.0")
+        hst_custo_total = Decimal("0.0")
+        hst_venda_total = Decimal("0.0")
         total_difal_kit = Decimal("0.0")
         total_st_kit = Decimal("0.0")
         total_ipi_kit = Decimal("0.0")
@@ -544,8 +546,20 @@ class OpportunityKitService:
             icms_st = Decimal("0.0")
             icms_abatido_unit = Decimal("0.0")
             info = {}  # fallback for tooltip details; populated only for product items
-            
-            if tipo_item_entity == "SERVICO_PROPRIO" and getattr(item, "own_service_id", None):
+            hst_fixed_venda_unit = None
+
+            if tipo_item_entity == "SERVICO_HST" and getattr(item, "hst_service_id", None):
+                tipo_produto = "SERVICO"
+                from src.modules.hst_services.models import HstService
+                hst_obj = (
+                    self.db.query(HstService)
+                    .filter(HstService.id == item.hst_service_id, HstService.tenant_id == tenant_id)
+                    .first()
+                )
+                if hst_obj:
+                    custo_base_unitario_item = Decimal(str(hst_obj.custo_proprio or 0))
+                    hst_fixed_venda_unit = Decimal(str(hst_obj.valor_venda or 0))
+            elif tipo_item_entity == "SERVICO_PROPRIO" and getattr(item, "own_service_id", None):
                 tipo_produto = "SERVICO"
                 if getattr(kit, "forma_execucao", None):
                     EXEC_MAP = {
@@ -686,12 +700,27 @@ class OpportunityKitService:
                     
                     imposto_tax = aliq_pis_val + aliq_cofins_val + aliq_csll_val + aliq_irpj_val + perc_icms_aplicado
                 
-                venda_unitario_item = custo_base_unitario_item * fator_item
-                venda_total_item = (custo_base_unitario_item * Decimal(str(item.quantidade_no_kit or 1))) * fator_item
+                if hst_fixed_venda_unit is not None:
+                    qty_hst = Decimal(str(item.quantidade_no_kit or 1))
+                    venda_unitario_item = hst_fixed_venda_unit
+                    venda_total_item = hst_fixed_venda_unit * qty_hst
+                    fator_item = (venda_unitario_item / custo_base_unitario_item) if custo_base_unitario_item > 0 else Decimal("1.0")
+                    hst_custo_total += custo_base_unitario_item * qty_hst
+                    hst_venda_total += venda_total_item
+                else:
+                    venda_unitario_item = custo_base_unitario_item * fator_item
+                    venda_total_item = (custo_base_unitario_item * Decimal(str(item.quantidade_no_kit or 1))) * fator_item
                 imposto_venda_item = venda_total_item * imposto_tax
                 total_imposto_itens_venda += imposto_venda_item
             else:
-                if tipo_produto in ["SERVICO", "LICENCA"]:
+                if hst_fixed_venda_unit is not None:
+                    qty_hst = Decimal(str(item.quantidade_no_kit or 1))
+                    venda_unitario_item = hst_fixed_venda_unit
+                    venda_total_item = hst_fixed_venda_unit * qty_hst
+                    fator_item = (venda_unitario_item / custo_base_unitario_item) if custo_base_unitario_item > 0 else Decimal("1.0")
+                    hst_custo_total += custo_base_unitario_item * qty_hst
+                    hst_venda_total += venda_total_item
+                elif tipo_produto in ["SERVICO", "LICENCA"]:
                     fator_item = Decimal(getattr(kit, 'fator_margem_servicos_produtos', 1) or 1)
                     venda_unitario_item = custo_base_unitario_item * fator_item
                     venda_total_item = (custo_base_unitario_item * Decimal(str(item.quantidade_no_kit or 1))) * fator_item
@@ -750,6 +779,8 @@ class OpportunityKitService:
                 "tipo_item_entity": getattr(item, "tipo_item", "PRODUTO"),
                 "product_id": str(item.product_id) if item.product_id else None,
                 "own_service_id": str(getattr(item, "own_service_id", None)) if getattr(item, "own_service_id", None) else None,
+                "hst_service_id": str(getattr(item, "hst_service_id", None)) if getattr(item, "hst_service_id", None) else None,
+                "is_hst_fixed_price": hst_fixed_venda_unit is not None,
                 "tipo_item": tipo_produto,
                 "quantidade_no_kit": float(item.quantidade_no_kit or 1.0),
                 "custo_base_unitario_item": round(custo_base_unitario_item, 2),  # type: ignore
@@ -845,7 +876,9 @@ class OpportunityKitService:
             if kit.tipo_contrato == "VENDA_EQUIPAMENTOS":
                 valor_venda_produtos = sum(Decimal(str(is_["venda_total_item"])) for is_ in item_summaries)
             else:
-                valor_venda_produtos = (custo_aquisicao_produtos * fator_margem) + (custo_aquisicao_servicos * fator_margem_serv_prod)
+                non_hst_serv_cost = max(Decimal("0.0"), custo_aquisicao_servicos - hst_custo_total)
+                hst_inst_sale = sum(Decimal(str(is_["venda_total_item"])) for is_ in item_summaries if is_.get("is_hst_fixed_price"))
+                valor_venda_produtos = (custo_aquisicao_produtos * fator_margem) + (non_hst_serv_cost * fator_margem_serv_prod) + hst_inst_sale
             
             if kit.instalacao_inclusa:
                 vlr_instal_calc = vlr_instal_calc_base_manut
@@ -876,15 +909,15 @@ class OpportunityKitService:
 
         else:
             # Original Locacao/Comodato Logic
+            non_hst_custo_kit = max(Decimal("0.0"), custo_aquisicao_kit - hst_custo_total)
+            valor_base_venda = (non_hst_custo_kit * fator_margem) + hst_venda_total
             if kit.instalacao_inclusa:
                 vlr_instal_calc = vlr_instal_calc_base_manut
-                valor_venda_instalacao = (custo_aquisicao_kit * fator_margem) * perc_inst
-                valor_mensal_locacao_base = ((custo_aquisicao_kit + vlr_instal_calc) * fator_margem) * tx_locacao
+                valor_venda_instalacao = valor_base_venda * perc_inst
+                valor_mensal_locacao_base = (valor_base_venda + (vlr_instal_calc * fator_margem)) * tx_locacao
             else:
                 valor_venda_instalacao = custo_instalacao_avulso * fator_margem_inst
-                valor_mensal_locacao_base = (custo_aquisicao_kit * fator_margem) * tx_locacao
-
-            valor_base_venda = custo_aquisicao_kit * fator_margem
+                valor_mensal_locacao_base = valor_base_venda * tx_locacao
             
             perc_comissao_locacao = perc_comissao
             com_destinado_loc = valor_base_venda * perc_comissao_locacao
@@ -1883,6 +1916,7 @@ class OpportunityKitService:
                 tipo_item=item_data.tipo_item,
                 product_id=item_data.product_id,
                 own_service_id=item_data.own_service_id,
+                hst_service_id=getattr(item_data, "hst_service_id", None),
                 descricao_item=item_data.descricao_item,
                 quantidade_no_kit=item_data.quantidade_no_kit
             )
@@ -2050,6 +2084,7 @@ class OpportunityKitService:
                 tipo_item=item.tipo_item,
                 product_id=item.product_id,
                 own_service_id=item.own_service_id,
+                hst_service_id=getattr(item, "hst_service_id", None),
                 descricao_item=item.descricao_item,
                 quantidade_no_kit=item.quantidade_no_kit
             ))
@@ -2204,6 +2239,7 @@ class OpportunityKitService:
                     tipo_item=item.get("tipo_item", "PRODUTO"),
                     product_id=item.get("product_id"),
                     own_service_id=item.get("own_service_id"),
+                    hst_service_id=item.get("hst_service_id"),
                     descricao_item=item["descricao_item"],
                     quantidade_no_kit=item["quantidade_no_kit"]
                 )

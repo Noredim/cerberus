@@ -894,7 +894,36 @@ def build_commercial_proposal_full(budget: SalesBudget, db: Session) -> dict:
     def _is_service_kit_item(it_obj) -> bool:
         tipo_ent = str(getattr(it_obj, "tipo_item", "") or "").upper()
         prod_tipo = str(getattr(getattr(it_obj, "product", None), "tipo", "") or "").upper()
-        return tipo_ent == "SERVICO_PROPRIO" or prod_tipo in ("SERVICO", "SERVICO_PROPRIO")
+        return tipo_ent in ("SERVICO_PROPRIO", "SERVICO_HST") or prod_tipo in ("SERVICO", "SERVICO_PROPRIO")
+
+    def _format_kit_equipments_html(kit_obj, qtd_kit_val: float) -> str:
+        if not getattr(kit_obj, "mostrar_produtos_proposta", False):
+            return ""
+        lines = []
+        for it in (getattr(kit_obj, "items", None) or []):
+            if not getattr(it, "product_id", None) and not getattr(it, "hst_service_id", None) and not getattr(it, "own_service_id", None):
+                continue
+            eq_qty = float(getattr(it, "quantidade_no_kit", 1) or 1) * float(qtd_kit_val or 1)
+            qty_str = str(int(eq_qty)) if eq_qty.is_integer() else f"{eq_qty:.2f}"
+            prod_obj = getattr(it, "product", None)
+            hst_obj = getattr(it, "hst_service", None)
+            own_obj = getattr(it, "own_service", None)
+            prod_name = (
+                getattr(prod_obj, "nome", None)
+                or getattr(hst_obj, "nome", None)
+                or getattr(own_obj, "nome_servico", None)
+                or getattr(it, "descricao_item", None)
+                or "Item"
+            ).strip()
+            lines.append(f'<li style="margin: 1px 0;">{qty_str}x {prod_name}</li>')
+        if not lines:
+            return ""
+        return (
+            '<ul style="margin: 4px 0 0 0; padding-left: 16px; font-size: 10.5px; '
+            'font-weight: 400; color: #475569; list-style-type: disc;">'
+            + "".join(lines)
+            + "</ul>"
+        )
 
     has_mixed_venda_service = any(
         any(_is_service_kit_item(it) for it in (k.items or []))
@@ -1215,7 +1244,7 @@ def build_commercial_proposal_full(budget: SalesBudget, db: Session) -> dict:
 
             rows_inst += f"""
             <tr style="border-bottom: 1px solid #e2e8f0;">
-                <td style="padding: 7px 10px; font-weight: 600; color: #1e293b;">{k.nome_kit}</td>
+                <td style="padding: 7px 10px; font-weight: 600; color: #1e293b;">{k.nome_kit}{_format_kit_equipments_html(k, qtd_inst)}</td>
                 <td style="padding: 7px 10px; text-align: center; color: #334155;">{int(qtd_inst) if qtd_inst.is_integer() else f'{qtd_inst:.2f}'}</td>
                 <td style="padding: 7px 10px; text-align: right; color: #334155;">{format_currency(unit_inst)}</td>
                 <td style="padding: 7px 10px; text-align: right; font-weight: 600; color: #0f172a;">{format_currency(tot_inst)}</td>
@@ -1265,9 +1294,13 @@ def build_commercial_proposal_full(budget: SalesBudget, db: Session) -> dict:
                 tot_srv = float((sm.get("venda_total_item") if sm else 0.0) or 0.0) * qtd_kit
                 unit_srv = (tot_srv / qtd_srv) if qtd_srv > 0 else 0.0
                 srv_name = (
-                    it.own_service.nome_servico
-                    if getattr(it, "own_service", None)
-                    else (it.product.nome if getattr(it, "product", None) else (it.descricao_item or "Serviço de Instalação"))
+                    it.hst_service.nome
+                    if getattr(it, "hst_service", None)
+                    else (
+                        it.own_service.nome_servico
+                        if getattr(it, "own_service", None)
+                        else (it.product.nome if getattr(it, "product", None) else (it.descricao_item or "Serviço de Instalação"))
+                    )
                 )
                 total_instalacao_geral += tot_srv
                 rows_inst += f"""
@@ -1338,31 +1371,6 @@ def build_commercial_proposal_full(budget: SalesBudget, db: Session) -> dict:
     # ── SEÇÃO 3: COMODATO / LOCAÇÃO (1 linha direta por serviço/kit) ──
     locacao_html = ""
     total_locacao_mensal = 0.0
-
-    def _format_kit_equipments_html(kit_obj, qtd_kit_val: float) -> str:
-        if not getattr(kit_obj, "mostrar_produtos_proposta", False):
-            return ""
-        lines = []
-        for it in (getattr(kit_obj, "items", None) or []):
-            if not getattr(it, "product_id", None):
-                continue
-            eq_qty = float(getattr(it, "quantidade_no_kit", 1) or 1) * float(qtd_kit_val or 1)
-            qty_str = str(int(eq_qty)) if eq_qty.is_integer() else f"{eq_qty:.2f}"
-            prod_obj = getattr(it, "product", None)
-            prod_name = (
-                getattr(prod_obj, "nome", None)
-                or getattr(it, "descricao_item", None)
-                or "Equipamento"
-            ).strip()
-            lines.append(f'<li style="margin: 1px 0;">{qty_str}x {prod_name}</li>')
-        if not lines:
-            return ""
-        return (
-            '<ul style="margin: 4px 0 0 0; padding-left: 16px; font-size: 10.5px; '
-            'font-weight: 400; color: #475569; list-style-type: disc;">'
-            + "".join(lines)
-            + "</ul>"
-        )
 
     if has_locacao:
         locacao_rows = ""

@@ -536,7 +536,7 @@ export function ExpressSalesForm() {
       setCustomerCnpj(b.customer?.cnpj_cpf || b.customer?.cnpj || '');
       setCustomerSearch(b.customer?.razao_social || b.customer?.nome_fantasia || b.customer_nome || b.cliente_nome_avulso || '');
       setSalesTeamId(b.sales_team_id || '');
-      setVendedorId(b.vendedor_id || user?.id || '');
+      setVendedorId(b.vendedor_user_id || b.vendedor_id || user?.id || '');
       setFormaPagamentoId(b.forma_pagamento_id || '');
       setTitulo(b.titulo || 'Venda Express');
       setObservacoes(b.observacoes || '');
@@ -568,11 +568,17 @@ export function ExpressSalesForm() {
         (b.proposal_custom_groupings || []).filter((g: any) => typeof g === 'object' && !g.is_express && g.nome_grupo)
       );
 
-      // Load items
+      // Load items (including any active kits linked directly to this sales_budget_id)
       const loadedItems: ExpressItemRow[] = [];
       const rawItems = [
         ...(b.items || []).map((i: any) => ({ ...i, isRental: false })),
-        ...(b.rental_items || []).map((i: any) => ({ ...i, isRental: true }))
+        ...(b.rental_items || []).map((i: any) => ({ ...i, isRental: true })),
+        ...(b.unlinked_express_kits || []).map((k: any) => ({
+          opportunity_kit_id: k.opportunity_kit_id,
+          quantidade: k.quantidade || 1,
+          isRental: false,
+          isUnlinkedKit: true,
+        })),
       ];
 
       for (const item of rawItems) {
@@ -1230,7 +1236,7 @@ export function ExpressSalesForm() {
       setKitModalConfig({
         isOpen: true,
         title: 'Selecionar Kit de Venda',
-        allowedTypes: ['VENDA_EQUIPAMENTOS', 'VENDA']
+        allowedTypes: ['VENDA_EQUIPAMENTOS', 'VENDA', 'INSTALACAO']
       });
     } else {
       setKitModalConfig({

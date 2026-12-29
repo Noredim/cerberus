@@ -37,6 +37,10 @@ def _resolve_vendedor_display_name(db: Session, budget: SalesBudget, fallback_us
             if u:
                 name = u.name
         return (name or fallback_user.name, uid)
+    if getattr(budget, "vendedor_id", None):
+        u = db.query(User).filter(User.id == str(budget.vendedor_id)).first()
+        if u:
+            return (u.name, str(u.id))
     return (fallback_user.name, str(fallback_user.id))
 
 

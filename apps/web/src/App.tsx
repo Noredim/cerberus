@@ -24,6 +24,7 @@ const RolesDashboard = lazy(() => import('./modules/roles/RolesDashboard'));
 const ProfessionalsDashboard = lazy(() => import('./modules/professionals/ProfessionalsDashboard'));
 const ManHoursDashboard = lazy(() => import('./modules/man_hours/ManHoursDashboard'));
 const OwnServicesDashboard = lazy(() => import('./modules/own_services/OwnServicesDashboard'));
+const HstServicesList = lazy(() => import('./modules/hst_services/HstServicesList'));
 const ProfileDashboard = lazy(() => import('./modules/profiles/ProfileDashboard'));
 const MessagingDashboard = lazy(() => import('./modules/messaging/MessagingDashboard'));
 const BackupDashboard = lazy(() => import('./modules/security/backup/BackupDashboard'));
@@ -178,6 +179,7 @@ const ProtectedRoute = () => {
           '/',                     // Painel Geral / Dashboard
           '/cadastro/produtos',    // Produtos
           '/cadastros/servicos-proprios', // Serviços Próprios
+          '/cadastros/servicos-hst', // Serviços HST
           '/cadastros/clientes',   // Clientes
           '/cadastros/fornecedores',// Fornecedores
           '/cadastros/kits',       // Kits (oportunidades)
@@ -337,6 +339,7 @@ function App() {
               <Route path="/cadastros/profissionais" element={<ProfessionalsDashboard />} />
               <Route path="/cadastros/hora-homem" element={<ManHoursDashboard />} />
               <Route path="/cadastros/servicos-proprios" element={<OwnServicesDashboard />} />
+              <Route path="/cadastros/servicos-hst" element={<HstServicesList />} />
               <Route path="/seguranca/perfil" element={<ProfileDashboard />} />
               <Route path="/seguranca/mensageria" element={<MessagingDashboard />} />
               <Route path="/seguranca/backup" element={<BackupDashboard />} />

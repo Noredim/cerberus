@@ -1661,6 +1661,26 @@ def _budget_to_dict(budget, db: Session = None) -> dict:
         except Exception as e:
             print(f"Error computing stock_validation in _budget_to_dict: {e}")
 
+    from src.modules.opportunity_kits.models import OpportunityKit
+    linked_kit_ids = {
+        str(x.get("opportunity_kit_id"))
+        for x in (items + rental_items)
+        if x.get("opportunity_kit_id")
+    }
+    unlinked_express_kits = [
+        {
+            "opportunity_kit_id": str(k.id),
+            "nome_kit": k.nome_kit,
+            "tipo_contrato": k.tipo_contrato,
+            "quantidade": int(k.quantidade_kits or 1),
+        }
+        for k in db.query(OpportunityKit).filter(
+            OpportunityKit.sales_budget_id == budget.id,
+            OpportunityKit.ativo == True,
+        ).all()
+        if str(k.id) not in linked_kit_ids
+    ]
+
     return {
         "id": budget.id,
         "stock_validation": stock_validation,
@@ -1710,6 +1730,11 @@ def _budget_to_dict(budget, db: Session = None) -> dict:
             ).filter_by(sales_budget_id=budget.id).first()
         ) if db is not None else None,
         "vendedor_id": str(budget.vendedor_id) if budget.vendedor_id else None,
+        "vendedor_user_id": (
+            str(budget.vendedor.user_id)
+            if getattr(budget, "vendedor", None) and getattr(budget.vendedor, "user_id", None)
+            else (str(budget.vendedor_id) if budget.vendedor_id else None)
+        ),
         "sales_team_id": str(budget.sales_team_id) if budget.sales_team_id else None,
         "sales_team_nome": budget.sales_team.nome if budget.sales_team else None,
         "forma_pagamento_id": str(budget.forma_pagamento_id) if budget.forma_pagamento_id else None,
@@ -1764,6 +1789,7 @@ def _budget_to_dict(budget, db: Session = None) -> dict:
         "proposal_custom_groupings": budget.proposal_custom_groupings or [],
         "items": items,
         "rental_items": rental_items,
+        "unlinked_express_kits": unlinked_express_kits,
         "versao": budget.versao,
         "valor_total": float(budget.valor_total or 0),
         "usar_produtos_gerais": bool(getattr(budget, "usar_produtos_gerais", False)),

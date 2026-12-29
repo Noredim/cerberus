@@ -8,6 +8,7 @@ class OpportunityKitItemBase(BaseModel):
     tipo_item: str = Field(default="PRODUTO")
     product_id: Optional[UUID] = None
     own_service_id: Optional[UUID] = None
+    hst_service_id: Optional[UUID] = None
     descricao_item: str
     quantidade_no_kit: Decimal = Field(default=Decimal(1))
 
@@ -44,11 +45,23 @@ class OwnServiceSimpleResponse(BaseModel):
     class Config:
         from_attributes = True
 
+class HstServiceSimpleResponse(BaseModel):
+    id: UUID
+    categoria: str
+    nome: str
+    unidade: str
+    custo_proprio: Decimal
+    valor_venda: Decimal
+
+    class Config:
+        from_attributes = True
+
 class OpportunityKitItemResponse(OpportunityKitItemBase):
     id: UUID
     kit_id: UUID
     product: Optional[ProductSimpleResponse] = None
     own_service: Optional[OwnServiceSimpleResponse] = None
+    hst_service: Optional[HstServiceSimpleResponse] = None
     
     class Config:
         from_attributes = True
@@ -355,6 +368,8 @@ class OpportunityKitItemFinancialSummary(BaseModel):
     tipo_item: str = Field(default="PRODUTO")
     product_id: Optional[UUID] = None
     own_service_id: Optional[UUID] = None
+    hst_service_id: Optional[UUID] = None
+    is_hst_fixed_price: bool = False
     custo_base_unitario_item: Decimal
     custo_total_item_no_kit: Decimal
     difal_unitario: Decimal = Field(default=Decimal(0))

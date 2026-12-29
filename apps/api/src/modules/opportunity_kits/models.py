@@ -147,9 +147,10 @@ class OpportunityKitItem(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     kit_id = Column(UUID(as_uuid=True), ForeignKey("opportunity_kits.id", ondelete="CASCADE"), nullable=False, index=True)
     
-    tipo_item = Column(String(50), nullable=False, default="PRODUTO") # 'PRODUTO' ou 'SERVICO_PROPRIO'
+    tipo_item = Column(String(50), nullable=False, default="PRODUTO") # 'PRODUTO', 'SERVICO_PROPRIO' ou 'SERVICO_HST'
     product_id = Column(UUID(as_uuid=True), ForeignKey("products.id", ondelete="RESTRICT"), nullable=True, index=True)
     own_service_id = Column(UUID(as_uuid=True), ForeignKey("own_services.id", ondelete="RESTRICT"), nullable=True, index=True)
+    hst_service_id = Column(UUID(as_uuid=True), ForeignKey("hst_services.id", ondelete="SET NULL"), nullable=True, index=True)
     
     descricao_item = Column(String(255), nullable=False)
     quantidade_no_kit = Column(Numeric(15, 4), nullable=False, default=1.0)
@@ -160,6 +161,7 @@ class OpportunityKitItem(Base):
     kit = relationship("OpportunityKit", back_populates="items")
     product = relationship("Product")
     own_service = relationship("OwnService")
+    hst_service = relationship("HstService")
 
 
 class OpportunityKitMonthlyCost(Base):

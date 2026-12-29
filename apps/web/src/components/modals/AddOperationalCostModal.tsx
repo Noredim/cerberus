@@ -43,7 +43,7 @@ export function AddOperationalCostModal({
   isKitItemFlow,
   salesBudgetId 
 }: AddOperationalCostModalProps) {
-  const [tipoItem, setTipoItem] = useState<'PRODUTO' | 'SERVICO_PROPRIO'>('PRODUTO');
+  const [tipoItem, setTipoItem] = useState<'PRODUTO' | 'SERVICO_PROPRIO' | 'SERVICO_HST'>('PRODUTO');
   const [searchTerm, setSearchTerm] = useState('');
   const [results, setResults] = useState<any[]>([]);
   const [isSearching, setIsSearching] = useState(false);
@@ -52,6 +52,7 @@ export function AddOperationalCostModal({
 
   const [manHours, setManHours] = useState<any[]>([]);
   const [ownServices, setOwnServices] = useState<any[]>([]);
+  const [hstServices, setHstServices] = useState<any[]>([]);
 
   // Form states
   const [quantidade, setQuantidade] = useState(1);
@@ -101,6 +102,9 @@ export function AddOperationalCostModal({
 
       api.get('/man-hours').then(res => setManHours(res.data)).catch(console.error);
       api.get('/own-services').then(res => setOwnServices(res.data)).catch(console.error);
+      if (isKitItemFlow) {
+        api.get('/hst-services', { params: { ativo: true } }).then(res => setHstServices(res.data || [])).catch(console.error);
+      }
     }
   }, [isOpen, defaultType]);
 
@@ -137,6 +141,14 @@ export function AddOperationalCostModal({
       }, 500);
 
       return () => clearTimeout(delayDebounceFn);
+    } else if (tipoItem === 'SERVICO_HST') {
+      const q = searchTerm.trim().toLowerCase();
+      const filtered = hstServices.filter((s: any) =>
+        !q ||
+        s.nome.toLowerCase().includes(q) ||
+        s.categoria.toLowerCase().includes(q)
+      );
+      setResults(filtered);
     } else {
       // In SERVICO_PROPRIO mode, filter local ownServices instantly without API queries
       const filtered = ownServices.filter((s: any) => 
@@ -144,7 +156,7 @@ export function AddOperationalCostModal({
       );
       setResults(filtered);
     }
-  }, [searchTerm, selectedProduct, tipoItem, ownServices, salesBudgetId, isOpen]);
+  }, [searchTerm, selectedProduct, tipoItem, ownServices, hstServices, salesBudgetId, isOpen]);
 
 
 
@@ -216,7 +228,7 @@ export function AddOperationalCostModal({
       if (idx > -1) {
         return prev.filter(i => i.id !== item.id);
       } else {
-        return [...prev, { ...item, isOwnService: tipoItem === 'SERVICO_PROPRIO' }];
+        return [...prev, { ...item, isOwnService: tipoItem === 'SERVICO_PROPRIO', isHstService: tipoItem === 'SERVICO_HST' }];
       }
     });
   };
@@ -225,6 +237,17 @@ export function AddOperationalCostModal({
     if (selectedItems.length === 0) return;
     
     const mapped = selectedItems.map(item => {
+      if (item.isHstService) {
+        return {
+          tipo_item: 'SERVICO_HST',
+          hst_service: item,
+          hst_service_id: item.id,
+          quantidade: 1,
+          tipo_custo: tipoCusto,
+          valor_unitario: Number(item.custo_proprio || 0),
+          descricao_item: item.nome,
+        };
+      }
       const isOwn = item.isOwnService;
       const cost = isOwn 
         ? getOwnServiceCost(item) 
@@ -294,6 +317,14 @@ export function AddOperationalCostModal({
                     className={`flex-1 py-1.5 text-sm font-semibold rounded-md transition-all ${tipoItem === 'SERVICO_PROPRIO' ? 'bg-surface dark:bg-bg-deep shadow-sm text-brand-primary' : 'text-text-muted hover:text-text-primary'}`}
                   >
                     Importar Serviço Próprio
+                  </button>
+                )}
+                {isKitItemFlow && (
+                  <button
+                    onClick={() => { setTipoItem('SERVICO_HST'); setSearchTerm(''); setResults([]); }}
+                    className={`flex-1 py-1.5 text-sm font-semibold rounded-md transition-all ${tipoItem === 'SERVICO_HST' ? 'bg-surface dark:bg-bg-deep shadow-sm text-amber-600' : 'text-text-muted hover:text-text-primary'}`}
+                  >
+                    Serviços HST (Preço Fixo)
                   </button>
                 )}
               </div>
@@ -373,7 +404,7 @@ export function AddOperationalCostModal({
                         <div className="flex-1 flex flex-col min-w-0 pr-4">
                           <div className="flex items-center gap-2 mb-1">
                             <span className="font-semibold text-text-primary break-words whitespace-normal">
-                              {tipoItem === 'PRODUTO' ? item.nome : item.nome_servico}
+                              {tipoItem === 'PRODUTO' ? item.nome : tipoItem === 'SERVICO_HST' ? item.nome : item.nome_servico}
                             </span>
                             {tipoItem === 'SERVICO_PROPRIO' && (
                               <div className="flex flex-col gap-1 items-start">
@@ -382,6 +413,16 @@ export function AddOperationalCostModal({
                                 </span>
                                 <span className="flex-none px-2 py-0.5 text-[10px] bg-bg-deep text-text-primary rounded font-semibold border border-border-subtle uppercase">
                                   UN: {item.unidade || 'UN'}
+                                </span>
+                              </div>
+                            )}
+                            {tipoItem === 'SERVICO_HST' && (
+                              <div className="flex flex-wrap gap-1 items-center">
+                                <span className="flex-none px-2 py-0.5 text-[10px] bg-amber-500/10 text-amber-700 dark:text-amber-300 rounded font-semibold border border-amber-500/20 uppercase">
+                                  HST Fixo · {item.categoria}
+                                </span>
+                                <span className="flex-none px-2 py-0.5 text-[10px] bg-bg-deep text-text-primary rounded font-semibold border border-border-subtle uppercase">
+                                  UN: {item.unidade || 'un.'}
                                 </span>
                               </div>
                             )}
@@ -402,6 +443,24 @@ export function AddOperationalCostModal({
 
                         {/* Calculated Prices */}
                         {(() => {
+                          if (tipoItem === 'SERVICO_HST') {
+                            return (
+                              <div className="flex items-center gap-6 shrink-0 text-sm">
+                                <div className="text-right">
+                                  <div className="text-[10px] text-text-muted uppercase tracking-wider font-bold">Custo Próprio</div>
+                                  <div className="font-medium text-text-secondary tabular-nums">
+                                    {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(Number(item.custo_proprio || 0))}
+                                  </div>
+                                </div>
+                                <div className="text-right border-l pl-6 border-border-subtle">
+                                  <div className="text-[10px] text-amber-600 uppercase tracking-wider font-bold">Venda Fixa</div>
+                                  <div className="font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                                    {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(Number(item.valor_venda || 0))}
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          }
                           const cost = tipoItem === 'PRODUTO'
                             ? (item.vlr_referencia_revenda || item.vlr_referencia_uso_consumo || 0)
                             : getOwnServiceCost(item);

@@ -488,6 +488,14 @@ def _resolve_vendedor_id(
         if prof:
             return str(prof[0])
 
+        # Or preserve raw_vendedor_id directly if it is a valid active User in this tenant
+        usr = db.query(User.id).filter(
+            User.id == str(raw_vendedor_id),
+            User.tenant_id == tenant_id
+        ).first()
+        if usr:
+            return str(usr[0])
+
     # 2. Try current user's professional record in this tenant
     if user_id:
         prof = db.query(Professional.id).filter(
@@ -795,6 +803,14 @@ def save_express_sale(
     budget.observacoes = req.observacoes
     if primary_policy_id:
         budget.commercial_policy_id = primary_policy_id
+
+    # Garantir visibilidade para o usuário que está lançando (mesmo quando escolhe outro vendedor)
+    if current_user and getattr(current_user, "id", None):
+        from src.modules.sales_budgets.models import SalesBudgetResponsavel
+        launcher_uid = str(current_user.id)
+        already_resp = any(str(r.user_id) == launcher_uid for r in (budget.responsaveis or []))
+        if not already_resp:
+            db.add(SalesBudgetResponsavel(budget_id=budget.id, user_id=launcher_uid))
 
     raw_groupings = list(req.proposal_custom_groupings if req.proposal_custom_groupings is not None else (budget.proposal_custom_groupings or []))
     groupings = []

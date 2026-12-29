@@ -76,6 +76,7 @@ const Sidebar: React.FC<SidebarProps> = ({ isOpen, toggle }) => {
                 { label: 'Profissionais', path: '/cadastros/profissionais' },
                 { label: 'Hora/Homem', path: '/cadastros/hora-homem' },
                 { label: 'Serviços Próprios', path: '/cadastros/servicos-proprios' },
+                { label: 'Serviços HST', path: '/cadastros/servicos-hst' },
                 { label: 'NCM', path: '/ncms' },
                 { label: 'NCM ST', path: '/cadastros/ncm-st' },
                 { label: 'Tabela TIPI', path: '/cadastros/tipi' },
