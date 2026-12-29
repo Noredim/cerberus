@@ -915,7 +915,7 @@ def build_commercial_proposal_full(budget: SalesBudget, db: Session) -> dict:
                 or getattr(it, "descricao_item", None)
                 or "Item"
             ).strip()
-            lines.append(f'<li style="margin: 1px 0;">{qty_str}x {prod_name}</li>')
+            lines.append(f'<li style="margin: 1px 0; page-break-inside: avoid; break-inside: avoid;">{qty_str}x {prod_name}</li>')
         if not lines:
             return ""
         return (
@@ -1055,8 +1055,8 @@ def build_commercial_proposal_full(budget: SalesBudget, db: Session) -> dict:
                 continue
 
             venda_tables += f"""
-            <div class="proposal-kit-block" style="margin-bottom: 10px; page-break-inside: avoid; break-inside: avoid; border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden;">
-                <div style="background-color: #0f172a; color: #ffffff; padding: 6px 12px; font-size: 11.5px; font-weight: 700; display: flex; justify-content: space-between; align-items: center;">
+            <div class="proposal-kit-block" style="margin-bottom: 10px; border: 1px solid #cbd5e1; border-radius: 6px;">
+                <div style="background-color: #0f172a; color: #ffffff; padding: 6px 12px; font-size: 11.5px; font-weight: 700; display: flex; justify-content: space-between; align-items: center; page-break-after: avoid; break-after: avoid; border-top-left-radius: 5px; border-top-right-radius: 5px;">
                     <span>📦 KIT: {k.nome_kit}</span>
                     <span style="font-size: 11px; opacity: 0.85;">Qtd: {int(qtd_kit) if qtd_kit.is_integer() else f'{qtd_kit:.2f}'}</span>
                 </div>
@@ -1070,13 +1070,11 @@ def build_commercial_proposal_full(budget: SalesBudget, db: Session) -> dict:
                     </thead>
                     <tbody>
                         {rows_items}
-                    </tbody>
-                    <tfoot>
-                        <tr style="background-color: #f8fafc; border-top: 1px solid #cbd5e1; font-weight: 700;">
+                        <tr style="background-color: #f8fafc; border-top: 1px solid #cbd5e1; font-weight: 700; page-break-inside: avoid; break-inside: avoid;">
                             <td colspan="2" style="padding: 6px 10px; text-align: right; color: #334155; font-size: 11px;">TOTAL DO KIT:</td>
                             <td style="padding: 6px 10px; text-align: right; color: #0f172a; font-size: 11.5px; white-space: nowrap;">{format_currency(tot_kit)}</td>
                         </tr>
-                    </tfoot>
+                    </tbody>
                 </table>
             </div>
             """
@@ -1105,8 +1103,8 @@ def build_commercial_proposal_full(budget: SalesBudget, db: Session) -> dict:
             total_venda_geral += tot_avulso
 
             venda_tables += f"""
-            <div class="proposal-kit-block" style="margin-bottom: 10px; page-break-inside: avoid; break-inside: avoid; border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden;">
-                <div style="background-color: #334155; color: #ffffff; padding: 6px 12px; font-size: 11.5px; font-weight: 700;">
+            <div class="proposal-kit-block" style="margin-bottom: 10px; border: 1px solid #cbd5e1; border-radius: 6px;">
+                <div style="background-color: #334155; color: #ffffff; padding: 6px 12px; font-size: 11.5px; font-weight: 700; page-break-after: avoid; break-after: avoid; border-top-left-radius: 5px; border-top-right-radius: 5px;">
                     Itens Avulsos da Proposta
                 </div>
                 <table style="width: 100%; border-collapse: collapse; font-size: 11.5px;">
@@ -1121,13 +1119,11 @@ def build_commercial_proposal_full(budget: SalesBudget, db: Session) -> dict:
                     </thead>
                     <tbody>
                         {rows_avulso}
-                    </tbody>
-                    <tfoot>
-                        <tr style="background-color: #f8fafc; border-top: 1px solid #cbd5e1; font-weight: 700;">
+                        <tr style="background-color: #f8fafc; border-top: 1px solid #cbd5e1; font-weight: 700; page-break-inside: avoid; break-inside: avoid;">
                             <td colspan="4" style="padding: 6px 10px; text-align: right; color: #334155; font-size: 11px;">TOTAL ITENS AVULSOS:</td>
                             <td style="padding: 6px 10px; text-align: right; color: #0f172a; font-size: 11.5px;">{format_currency(tot_avulso)}</td>
                         </tr>
-                    </tfoot>
+                    </tbody>
                 </table>
             </div>
             """
@@ -1341,10 +1337,10 @@ def build_commercial_proposal_full(budget: SalesBudget, db: Session) -> dict:
 
         instalacao_html = f"""
         <div class="section-instalacao" style="margin-bottom: 14px;">
-            <div style="border-bottom: 2px solid #0f172a; padding-bottom: 3px; margin-bottom: 8px;">
+            <div style="border-bottom: 2px solid #0f172a; padding-bottom: 3px; margin-bottom: 8px; page-break-after: avoid; break-after: avoid;">
                 <h3 style="margin: 0; font-size: 13px; font-weight: 700; color: #0f172a; text-transform: uppercase; letter-spacing: 0.5px;">2. Instalação</h3>
             </div>
-            <div style="border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden; margin-bottom: 4px; page-break-inside: avoid; break-inside: avoid;">
+            <div style="border: 1px solid #cbd5e1; border-radius: 6px; margin-bottom: 4px;">
                 <table style="width: 100%; border-collapse: collapse; font-size: 11.5px;">
                     <thead>
                         <tr style="background-color: #f1f5f9; border-bottom: 1px solid #cbd5e1; color: #334155; text-align: left;">
@@ -1356,13 +1352,11 @@ def build_commercial_proposal_full(budget: SalesBudget, db: Session) -> dict:
                     </thead>
                     <tbody>
                         {rows_inst}
-                    </tbody>
-                    <tfoot>
-                        <tr style="background-color: #f8fafc; border-top: 1px solid #cbd5e1; font-weight: 700;">
+                        <tr style="background-color: #f8fafc; border-top: 1px solid #cbd5e1; font-weight: 700; page-break-inside: avoid; break-inside: avoid;">
                             <td colspan="3" style="padding: 6px 10px; text-align: right; color: #334155;">TOTAL DE INSTALAÇÃO:</td>
                             <td style="padding: 6px 10px; text-align: right; color: #0f172a; font-size: 11.5px;">{format_currency(total_instalacao_geral)}</td>
                         </tr>
-                    </tfoot>
+                    </tbody>
                 </table>
             </div>
         </div>
@@ -1448,10 +1442,10 @@ def build_commercial_proposal_full(budget: SalesBudget, db: Session) -> dict:
 
         locacao_html = f"""
         <div class="section-comodato-locacao" style="margin-bottom: 14px;">
-            <div style="border-bottom: 2px solid #0f172a; padding-bottom: 3px; margin-bottom: 8px;">
+            <div style="border-bottom: 2px solid #0f172a; padding-bottom: 3px; margin-bottom: 8px; page-break-after: avoid; break-after: avoid;">
                 <h3 style="margin: 0; font-size: 13px; font-weight: 700; color: #0f172a; text-transform: uppercase; letter-spacing: 0.5px;">3. Serviços de Recorrência Mensal</h3>
             </div>
-            <div style="border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden; page-break-inside: avoid; break-inside: avoid;">
+            <div style="border: 1px solid #cbd5e1; border-radius: 6px;">
                 <table style="width: 100%; border-collapse: collapse; font-size: 11.5px; margin: 0;">
                     <thead>
                         <tr style="background-color: #0f172a; color: #ffffff; text-align: left;">
@@ -1461,13 +1455,11 @@ def build_commercial_proposal_full(budget: SalesBudget, db: Session) -> dict:
                     </thead>
                     <tbody>
                         {locacao_rows}
-                    </tbody>
-                    <tfoot>
-                        <tr style="background-color: #f8fafc; border-top: 1px solid #cbd5e1; font-weight: 800;">
+                        <tr style="background-color: #f8fafc; border-top: 1px solid #cbd5e1; font-weight: 800; page-break-inside: avoid; break-inside: avoid;">
                             <td style="padding: 7px 12px; text-align: right; color: #334155; font-size: 11px;">TOTAL MENSAL:</td>
                             <td style="padding: 7px 12px; text-align: right; color: #0f172a; font-size: 12px; white-space: nowrap;">{format_currency(total_locacao_mensal)} mensal</td>
                         </tr>
-                    </tfoot>
+                    </tbody>
                 </table>
             </div>
         </div>
