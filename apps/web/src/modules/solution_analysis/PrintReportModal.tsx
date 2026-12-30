@@ -1032,11 +1032,33 @@ function injectPrintStyles() {
       .report-section-title, .report-analytical-sol-header, .report-analytical-kit-title {
         page-break-after: avoid; break-after: avoid;
       }
-      .report-analytical-col, .report-analytical-kit-block, .report-analytical-body {
+      .report-analytical-grid {
+        display: table !important;
+        width: 100% !important;
+        table-layout: fixed !important;
+        border-spacing: 8px 0 !important;
+        margin-bottom: 14px !important;
+      }
+      .report-analytical-col {
+        display: table-cell !important;
+        vertical-align: top !important;
         overflow: visible !important;
+        page-break-inside: auto !important;
+        break-inside: auto !important;
+      }
+      .report-analytical-body {
+        display: block !important;
+        overflow: visible !important;
+      }
+      .report-analytical-kit-block {
+        overflow: visible !important;
+        margin-bottom: 8px !important;
         page-break-inside: auto; break-inside: auto;
       }
-      .report-analytical-col-footer { page-break-inside: avoid; break-inside: avoid; }
+      .report-analytical-col-footer {
+        display: block !important;
+        page-break-inside: avoid; break-inside: avoid;
+      }
       .report-result-cards { page-break-inside: avoid; break-inside: avoid; }
 
       /* Force background colors */
