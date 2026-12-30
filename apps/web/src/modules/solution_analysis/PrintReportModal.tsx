@@ -646,39 +646,45 @@ function AnalyticalKitsGrid({
                   );
                 })}
               </div>
+            </div>
+          );
+        })}
+      </div>
 
-              {(() => {
-                const { costTotal, mkpText, isComodatoOrLocacao, prazoMeses } = getSolutionKitSummary(analise, s, kitsMap);
-                return (
-                  <div className="report-analytical-col-footer">
-                    <div className={`report-analytical-footer-row ${mostrarApenasCusto ? 'report-analytical-footer-total' : ''}`}>
-                      <span>Total de Custo</span>
-                      <span className={mostrarApenasCusto ? 'report-tfoot-total' : ''}>{BRL(costTotal)}</span>
-                    </div>
-                    {!mostrarApenasCusto && (
-                      <>
-                        <div className="report-analytical-footer-row">
-                          <span>MKP do Kit</span>
-                          <span>{mkpText}</span>
-                        </div>
-                        <div className="report-analytical-footer-row report-analytical-footer-total">
-                          <span>
-                            {isComodatoOrLocacao && prazoMeses > 0
-                              ? `Total de Venda (Mensalidade · ${prazoMeses} meses)`
-                              : isComodatoOrLocacao
-                              ? 'Total de Venda (Mensalidade)'
-                              : 'Total de Venda'}
-                          </span>
-                          <span className="report-tfoot-total">
-                            {BRL(totals[s])}
-                            {isComodatoOrLocacao ? '/mês' : ''}
-                          </span>
-                        </div>
-                      </>
-                    )}
+      {/* Synchronized footer row so all solutions' totals always align horizontally */}
+      <div
+        className="report-analytical-footers-grid"
+        style={{ gridTemplateColumns: `repeat(${slots.length}, minmax(0, 1fr))` }}
+      >
+        {slots.map((s) => {
+          const { costTotal, mkpText, isComodatoOrLocacao, prazoMeses } = getSolutionKitSummary(analise, s, kitsMap);
+          return (
+            <div key={`footer-${s}`} className="report-analytical-col-footer">
+              <div className={`report-analytical-footer-row ${mostrarApenasCusto ? 'report-analytical-footer-total' : ''}`}>
+                <span>Total de Custo</span>
+                <span className={mostrarApenasCusto ? 'report-tfoot-total' : ''}>{BRL(costTotal)}</span>
+              </div>
+              {!mostrarApenasCusto && (
+                <>
+                  <div className="report-analytical-footer-row">
+                    <span>MKP do Kit</span>
+                    <span>{mkpText}</span>
                   </div>
-                );
-              })()}
+                  <div className="report-analytical-footer-row report-analytical-footer-total">
+                    <span>
+                      {isComodatoOrLocacao && prazoMeses > 0
+                        ? `Total de Venda (Mensalidade · ${prazoMeses} meses)`
+                        : isComodatoOrLocacao
+                        ? 'Total de Venda (Mensalidade)'
+                        : 'Total de Venda'}
+                    </span>
+                    <span className="report-tfoot-total">
+                      {BRL(totals[s])}
+                      {isComodatoOrLocacao ? '/mês' : ''}
+                    </span>
+                  </div>
+                </>
+              )}
             </div>
           );
         })}
@@ -890,6 +896,9 @@ function injectPrintStyles() {
 
     /* Analytical Kits Grid */
     .report-analytical-grid {
+      display: grid; gap: 10px; width: 100%; align-items: stretch; margin-bottom: 8px;
+    }
+    .report-analytical-footers-grid {
       display: grid; gap: 10px; width: 100%; align-items: stretch;
     }
     .report-analytical-col {
@@ -926,9 +935,11 @@ function injectPrintStyles() {
       padding: 8px; font-size: 8px; color: #94a3b8; font-style: italic; text-align: center;
     }
     .report-analytical-col-footer {
-      background: #f1f5f9; border-top: 2px solid #cbd5e1;
+      background: #f1f5f9; border: 1px solid #cbd5e1; border-top: 2px solid #cbd5e1;
+      border-radius: 6px;
       padding: 6px 8px; display: flex; flex-direction: column; gap: 3px;
       font-size: 8.5px; font-weight: 600; color: #334155;
+      min-width: 0;
     }
     .report-analytical-footer-row {
       display: flex; justify-content: space-between; align-items: center; gap: 8px;
@@ -1037,7 +1048,16 @@ function injectPrintStyles() {
         width: 100% !important;
         table-layout: fixed !important;
         border-spacing: 8px 0 !important;
+        margin-bottom: 6px !important;
+      }
+      .report-analytical-footers-grid {
+        display: table !important;
+        width: 100% !important;
+        table-layout: fixed !important;
+        border-spacing: 8px 0 !important;
         margin-bottom: 14px !important;
+        page-break-inside: avoid !important;
+        break-inside: avoid !important;
       }
       .report-analytical-col {
         display: table-cell !important;
@@ -1056,8 +1076,10 @@ function injectPrintStyles() {
         page-break-inside: auto; break-inside: auto;
       }
       .report-analytical-col-footer {
-        display: block !important;
-        page-break-inside: avoid; break-inside: avoid;
+        display: table-cell !important;
+        vertical-align: top !important;
+        page-break-inside: avoid !important;
+        break-inside: avoid !important;
       }
       .report-result-cards { page-break-inside: avoid; break-inside: avoid; }
 
