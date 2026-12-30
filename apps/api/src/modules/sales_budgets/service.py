@@ -3642,7 +3642,7 @@ def get_opportunity_dre(db: Session, tenant_id: str, opportunity_id: UUID, compa
                 component_qty = qty * qty_in_kit
                 
                 if item_sum.get("tipo_item") in ("SERVICO", "SERVICO_HST") or h_id or o_id:
-                    sup_name = "Serviços Próprios"
+                    sup_name = "Custo Próprio Instalação (HST)" if (h_id or item_sum.get("tipo_item") == "SERVICO_HST") else "Serviços Próprios"
                     if p_id:
                         p_uuid = UUID(p_id) if isinstance(p_id, str) else p_id
                         if p_uuid in product_suppliers:
