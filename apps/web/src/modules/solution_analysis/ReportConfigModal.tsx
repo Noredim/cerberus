@@ -3,10 +3,13 @@ import Modal from '../../components/modals/Modal';
 import { Button } from '../../components/ui/Button';
 import { Printer } from 'lucide-react';
 
+export type ReportPaperSize = 'A4' | 'A3';
+
 export interface ReportPrintConfig {
   imprimirAnalitico: boolean;
   mostrarCustos: boolean;
   mostrarApenasCusto: boolean;
+  paperSize?: ReportPaperSize;
 }
 
 interface ReportConfigModalProps {
@@ -20,6 +23,7 @@ export const DEFAULT_REPORT_CONFIG: ReportPrintConfig = {
   imprimirAnalitico: false,
   mostrarCustos: false,
   mostrarApenasCusto: false,
+  paperSize: 'A4',
 };
 
 export function ReportConfigModal({
@@ -31,12 +35,14 @@ export function ReportConfigModal({
   const [imprimirAnalitico, setImprimirAnalitico] = useState(false);
   const [mostrarCustos, setMostrarCustos] = useState(false);
   const [mostrarApenasCusto, setMostrarApenasCusto] = useState(false);
+  const [paperSize, setPaperSize] = useState<ReportPaperSize>('A4');
 
   useEffect(() => {
     if (isOpen) {
       setImprimirAnalitico(false);
       setMostrarCustos(false);
       setMostrarApenasCusto(false);
+      setPaperSize('A4');
     }
   }, [isOpen]);
 
@@ -45,6 +51,7 @@ export function ReportConfigModal({
       imprimirAnalitico: isKitsAnalysis ? imprimirAnalitico : false,
       mostrarCustos: isKitsAnalysis && imprimirAnalitico && !mostrarApenasCusto ? mostrarCustos : false,
       mostrarApenasCusto: isKitsAnalysis && imprimirAnalitico ? mostrarApenasCusto : false,
+      paperSize,
     });
   };
 
@@ -129,6 +136,31 @@ export function ReportConfigModal({
             Este comparativo não utiliza Kits de Oportunidades e será gerado no formato resumido padrão.
           </div>
         )}
+
+        <div className="pt-2 border-t border-border-subtle">
+          <span className="text-xs font-semibold uppercase tracking-wider text-text-muted block mb-2">
+            Tamanho do Papel (Paisagem)
+          </span>
+          <div className="grid grid-cols-2 gap-2">
+            {(['A4', 'A3'] as const).map((sz) => (
+              <button
+                key={sz}
+                type="button"
+                onClick={() => setPaperSize(sz)}
+                className={`p-2.5 rounded-lg border text-left transition-colors ${
+                  paperSize === sz
+                    ? 'border-brand-primary bg-brand-primary/10 text-text-primary'
+                    : 'border-border-subtle bg-bg-deep/40 text-text-muted hover:bg-bg-deep'
+                }`}
+              >
+                <div className="text-sm font-semibold">{sz} Paisagem</div>
+                <div className="text-[11px] opacity-80">
+                  {sz === 'A4' ? '297 × 210 mm (Padrão)' : '420 × 297 mm (Amplo)'}
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
 
         <div className="flex items-center justify-end gap-2 pt-3 border-t border-border-subtle">
           <Button type="button" variant="outline" onClick={onClose}>

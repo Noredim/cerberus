@@ -3343,23 +3343,35 @@ def get_opportunity_dre(db: Session, tenant_id: str, opportunity_id: UUID, compa
 
         express_venda_ratio = Decimal("1.0")
         neg_venda_kit_total = Decimal("0.0")
-        if is_express_sale and sb_items_kit and kit.tipo_contrato in ["VENDA_EQUIPAMENTOS", "INSTALACAO"]:
-            neg_venda_kit_total = sum(Decimal(str(it.total_venda or 0.0)) for it in sb_items_kit)
-            base_kit_venda_unit = Decimal(str(
-                summary.get("faturamento_total_venda")
-                or summary.get("valor_mensal_locacao_base")
-                or summary.get("valor_mensal_kit")
-                or summary.get("venda_total")
-                or 0.0
-            ))
-            base_kit_venda_total = base_kit_venda_unit * qty
-            if base_kit_venda_total > Decimal("0.0"):
-                express_venda_ratio = neg_venda_kit_total / base_kit_venda_total
+        has_express_venda_neg = False
+        if is_express_sale and kit.tipo_contrato in ["VENDA_EQUIPAMENTOS", "INSTALACAO"]:
+            if sb_items_kit:
+                neg_venda_kit_total = sum(Decimal(str(it.total_venda or 0.0)) for it in sb_items_kit)
+                has_express_venda_neg = True
+            elif ri_items_kit:
+                neg_venda_kit_total = sum(
+                    Decimal(str(ri.valor_mensal if ri.valor_mensal is not None else (getattr(ri, "kit_valor_mensal", None) or 0.0)))
+                    * Decimal(str(ri.quantidade or 1.0))
+                    for ri in ri_items_kit
+                )
+                if neg_venda_kit_total > Decimal("0.0"):
+                    has_express_venda_neg = True
+            if has_express_venda_neg:
+                base_kit_venda_unit = Decimal(str(
+                    summary.get("faturamento_total_venda")
+                    or summary.get("valor_mensal_locacao_base")
+                    or summary.get("valor_mensal_kit")
+                    or summary.get("venda_total")
+                    or 0.0
+                ))
+                base_kit_venda_total = base_kit_venda_unit * qty
+                if base_kit_venda_total > Decimal("0.0"):
+                    express_venda_ratio = neg_venda_kit_total / base_kit_venda_total
 
         # --- ENTRADAS ---
         if is_rental_opp:
             if kit.tipo_contrato in ["VENDA_EQUIPAMENTOS", "INSTALACAO"]:
-                if is_express_sale and sb_items_kit:
+                if has_express_venda_neg:
                     total_servicos += neg_venda_kit_total
                 else:
                     vlr_instal_base = Decimal(str(summary.get("valor_mensal_locacao_base", 0) or summary.get("valor_mensal_kit", 0) or 0.0))
@@ -3455,19 +3467,20 @@ def get_opportunity_dre(db: Session, tenant_id: str, opportunity_id: UUID, compa
                 vlt_icms_val = Decimal(str(summary.get("vlt_icms", 0) or 0)) * qty * express_venda_ratio
                 vlt_iss_val = Decimal(str(summary.get("vlt_iss", 0) or 0)) * qty * express_venda_ratio
                 
-                vlt_pis += vlt_pis_val
-                vlt_cofins += vlt_cofins_val
-                vlt_csll += vlt_csll_val
-                vlt_irpj += vlt_irpj_val
-                vlt_icms += vlt_icms_val
-                vlt_iss += vlt_iss_val
-                
-                impostos_instalacao_pis += vlt_pis_val
-                impostos_instalacao_cofins += vlt_cofins_val
-                impostos_instalacao_csll += vlt_csll_val
-                impostos_instalacao_irpj += vlt_irpj_val
-                impostos_instalacao_icms += vlt_icms_val
-                impostos_instalacao_iss += vlt_iss_val
+                if not ri_items_kit:
+                    vlt_pis += vlt_pis_val
+                    vlt_cofins += vlt_cofins_val
+                    vlt_csll += vlt_csll_val
+                    vlt_irpj += vlt_irpj_val
+                    vlt_icms += vlt_icms_val
+                    vlt_iss += vlt_iss_val
+
+                    impostos_instalacao_pis += vlt_pis_val
+                    impostos_instalacao_cofins += vlt_cofins_val
+                    impostos_instalacao_csll += vlt_csll_val
+                    impostos_instalacao_irpj += vlt_irpj_val
+                    impostos_instalacao_icms += vlt_icms_val
+                    impostos_instalacao_iss += vlt_iss_val
             else: # LOCACAO or COMODATO
                 # Skip rental taxes here; calculated precisely at the end of the DRE function
                 pass
@@ -3585,7 +3598,7 @@ def get_opportunity_dre(db: Session, tenant_id: str, opportunity_id: UUID, compa
                 vlt_despesa_operacional += Decimal(str(summary.get("vlt_despesa_operacional", 0) or 0)) * qty
                 vlt_despesas_adm += Decimal(str(summary.get("vlt_despesas_adm", 0) or 0)) * qty
         
-        if is_express_sale and sb_items_kit and kit.tipo_contrato in ["VENDA_EQUIPAMENTOS", "INSTALACAO"]:
+        if has_express_venda_neg:
             total_venda += neg_venda_kit_total
         else:
             total_venda += (Decimal(str(summary.get("faturamento_total_venda") or summary.get("venda_total") or 0)) *
@@ -3594,7 +3607,7 @@ def get_opportunity_dre(db: Session, tenant_id: str, opportunity_id: UUID, compa
 
         # Accumulate for dynamic MKP calculation
         if not is_rental_opp or kit.tipo_contrato in ["VENDA_EQUIPAMENTOS", "INSTALACAO"]:
-            if is_express_sale and sb_items_kit:
+            if has_express_venda_neg:
                 venda_oportunidade_total_venda += neg_venda_kit_total
             else:
                 venda_oportunidade_total_venda += Decimal(str(summary.get("faturamento_total_venda") or summary.get("venda_total") or 0.0)) * qty
@@ -3614,14 +3627,21 @@ def get_opportunity_dre(db: Session, tenant_id: str, opportunity_id: UUID, compa
         for item_sum in fin.get("item_summaries", []):
             p_id = item_sum.get("product_id")
             o_id = item_sum.get("own_service_id")
-            ref_id = p_id or o_id
+            h_id = item_sum.get("hst_service_id")
+            ref_id = p_id or o_id or h_id
             if ref_id:
                 ref_uuid = UUID(ref_id) if isinstance(ref_id, str) else ref_id
-                kit_item = next((ki for ki in kit.items if (ki.product_id == ref_uuid or ki.own_service_id == ref_uuid)), None)
+                kit_item = next(
+                    (
+                        ki for ki in kit.items
+                        if (ki.product_id == ref_uuid or ki.own_service_id == ref_uuid or ki.hst_service_id == ref_uuid)
+                    ),
+                    None,
+                )
                 qty_in_kit = Decimal(str(kit_item.quantidade_no_kit)) if kit_item else Decimal("1.0")
                 component_qty = qty * qty_in_kit
                 
-                if item_sum.get("tipo_item") == "SERVICO":
+                if item_sum.get("tipo_item") in ("SERVICO", "SERVICO_HST") or h_id or o_id:
                     sup_name = "Serviços Próprios"
                     if p_id:
                         p_uuid = UUID(p_id) if isinstance(p_id, str) else p_id
@@ -3984,23 +4004,13 @@ def get_opportunity_dre(db: Session, tenant_id: str, opportunity_id: UUID, compa
             c_irpj = faturamento_instalacao * (rate_irpj / Decimal("100.0"))
             c_iss = faturamento_instalacao * (rate_iss / Decimal("100.0"))
             
+            impostos_instalacao_pis += c_pis
+            impostos_instalacao_cofins += c_cofins
+            impostos_instalacao_csll += c_csll
+            impostos_instalacao_irpj += c_irpj
+            impostos_instalacao_iss += c_iss
             if item.is_kit_instalacao:
-                total_calc = c_pis + c_cofins + c_csll + c_irpj + c_iss
-                impostos = Decimal(str(item.impostos_mensal or 0.0)) * q
-                ratio = impostos / total_calc if total_calc > 0 else Decimal("1.0")
-                
-                impostos_instalacao_pis += c_pis * ratio
-                impostos_instalacao_cofins += c_cofins * ratio
-                impostos_instalacao_csll += c_csll * ratio
-                impostos_instalacao_irpj += c_irpj * ratio
-                impostos_instalacao_iss += c_iss * ratio
                 impostos_instalacao_icms += Decimal(str(getattr(item, "icms_abatido_unit", 0.0) or getattr(item, "icms_unit", 0.0) or 0.0)) * q
-            else:
-                impostos_instalacao_pis += c_pis
-                impostos_instalacao_cofins += c_cofins
-                impostos_instalacao_csll += c_csll
-                impostos_instalacao_irpj += c_irpj
-                impostos_instalacao_iss += c_iss
 
         # Apply to master DRE variables
         vlt_pis = impostos_instalacao_pis + impostos_locacao_pis

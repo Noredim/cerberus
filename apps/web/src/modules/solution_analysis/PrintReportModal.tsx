@@ -2,7 +2,7 @@ import { Fragment, useEffect, useRef, useState, useCallback } from 'react';
 import { X, Printer, Loader2 } from 'lucide-react';
 import { api } from '../../services/api';
 import { useAuth } from '../../contexts/AuthContext';
-import { DEFAULT_REPORT_CONFIG, type ReportPrintConfig } from './ReportConfigModal';
+import { DEFAULT_REPORT_CONFIG, type ReportPaperSize, type ReportPrintConfig } from './ReportConfigModal';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -767,6 +767,18 @@ function FinalResult({
 // ─── Print Styles (injected once) ─────────────────────────────────────────────
 
 const PRINT_STYLE_ID = 'cerberus-print-report-styles';
+const PRINT_PAGE_STYLE_ID = 'cerberus-print-page-size-style';
+
+function applyPrintPageSize(paperSize: ReportPaperSize) {
+  let style = document.getElementById(PRINT_PAGE_STYLE_ID) as HTMLStyleElement | null;
+  if (!style) {
+    style = document.createElement('style');
+    style.id = PRINT_PAGE_STYLE_ID;
+    document.head.appendChild(style);
+  }
+  const margin = paperSize === 'A3' ? '12mm 14mm' : '10mm 12mm';
+  style.textContent = `@media print { @page { size: ${paperSize} landscape; margin: ${margin}; } }`;
+}
 
 function injectPrintStyles() {
   if (document.getElementById(PRINT_STYLE_ID)) return;
@@ -948,28 +960,51 @@ function injectPrintStyles() {
 
     /* ── @media print ── */
     @media print {
-      @page {
-        size: A4 landscape;
-        margin: 10mm 12mm;
+      /* Reset root scroll/viewport locks so multi-page reports paginate cleanly */
+      html, body {
+        height: auto !important;
+        overflow: visible !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        background: #fff !important;
       }
 
       /* Hide everything except the print report */
       body > * { display: none !important; }
-      #cerberus-print-root { display: block !important; }
-
       #cerberus-print-root {
-        position: fixed; inset: 0; z-index: 99999;
-        background: #fff; padding: 0; margin: 0;
+        display: block !important;
+        position: static !important;
+        width: 100% !important;
+        height: auto !important;
+        overflow: visible !important;
+        background: #fff !important;
+        padding: 0 !important;
+        margin: 0 !important;
       }
 
-      /* Landscape: use the full 273mm printable width, keep font compact */
+      /* Landscape: use the full printable width, keep font compact */
       .print-report-scroll {
-        padding: 0;
+        padding: 0 !important;
         font-size: 9px;
-        width: 100%;
+        width: 100% !important;
+        overflow: visible !important;
       }
 
-      /* Tighter cells so 15 columns fit in 273mm without overflow */
+      /* A3 Landscape proportional scale: keeps crisp readability across 392mm printable width */
+      .print-report-scroll.report-paper-a3 {
+        font-size: 11px;
+      }
+      .print-report-scroll.report-paper-a3 .report-th { padding: 4px 5px; font-size: 9px; }
+      .print-report-scroll.report-paper-a3 .report-td { padding: 4px 5px; font-size: 9.5px; }
+      .print-report-scroll.report-paper-a3 .report-analytical-sol-header { font-size: 11px; padding: 7px 10px; }
+      .print-report-scroll.report-paper-a3 .report-analytical-kit-title { font-size: 10px; padding: 5px 8px; }
+      .print-report-scroll.report-paper-a3 .report-analytical-table .report-th { font-size: 9px; padding: 4px 6px; }
+      .print-report-scroll.report-paper-a3 .report-analytical-table .report-td { font-size: 9.5px; padding: 4px 6px; }
+      .print-report-scroll.report-paper-a3 .report-analytical-col-footer { font-size: 10px; padding: 7px 10px; }
+      .print-report-scroll.report-paper-a3 .report-analytical-footer-total { font-size: 11px; }
+      .print-report-scroll.report-paper-a3 .report-result-total { font-size: 20px; }
+
+      /* Tighter cells so 15 columns fit in A4 without overflow */
       .report-th { padding: 3px 3px; font-size: 7.5px; }
       .report-td { padding: 3px 3px; font-size: 8px; }
       .report-table-compact .report-th { padding: 2.5px 2px; font-size: 7px; }
@@ -985,11 +1020,24 @@ function injectPrintStyles() {
       .report-company-name { font-size: 13px; }
       .report-section { margin-bottom: 10px; }
 
-      .report-table { page-break-inside: auto; }
-      .report-tr { page-break-inside: avoid; }
-      .report-section { page-break-inside: auto; }
-      .report-analytical-kit-block { page-break-inside: avoid; }
-      .report-result-cards { page-break-inside: avoid; }
+      /* Multi-page flow rules: avoid clipping long analytical kits or tables */
+      .report-table { page-break-inside: auto; break-inside: auto; }
+      .report-table thead { display: table-header-group; }
+      .report-analytical-table { page-break-inside: auto; break-inside: auto; }
+      .report-analytical-table thead { display: table-header-group; }
+      .report-tr, .report-analytical-table tr, .report-analytical-footer-row {
+        page-break-inside: avoid; break-inside: avoid;
+      }
+      .report-section { page-break-inside: auto; break-inside: auto; }
+      .report-section-title, .report-analytical-sol-header, .report-analytical-kit-title {
+        page-break-after: avoid; break-after: avoid;
+      }
+      .report-analytical-col, .report-analytical-kit-block, .report-analytical-body {
+        overflow: visible !important;
+        page-break-inside: auto; break-inside: auto;
+      }
+      .report-analytical-col-footer { page-break-inside: avoid; break-inside: avoid; }
+      .report-result-cards { page-break-inside: avoid; break-inside: avoid; }
 
       /* Force background colors */
       .report-td-best { background: #f0fdf4 !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
@@ -1035,6 +1083,17 @@ export function PrintReportModal({
   const printContentRef = useRef<HTMLDivElement>(null);
   const generatedAt = useRef(fmtDate(new Date().toISOString()));
   const { imprimirAnalitico } = config;
+  const [paperSize, setPaperSize] = useState<ReportPaperSize>(config.paperSize || 'A4');
+
+  useEffect(() => {
+    if (isOpen) {
+      setPaperSize(config.paperSize || 'A4');
+    }
+  }, [isOpen, config.paperSize]);
+
+  useEffect(() => {
+    applyPrintPageSize(paperSize);
+  }, [paperSize]);
 
   // Inject print styles once
   useEffect(() => {
@@ -1141,6 +1200,7 @@ export function PrintReportModal({
 
   const handlePrint = useCallback(() => {
     if (!printContentRef.current) return;
+    applyPrintPageSize(paperSize);
     const printRoot = ensurePrintRoot();
     printRoot.style.display = 'block';
     printRoot.innerHTML = printContentRef.current.outerHTML;
@@ -1153,7 +1213,7 @@ export function PrintReportModal({
       printRoot.innerHTML = '';
       setPrinting(false);
     }, 150);
-  }, []);
+  }, [paperSize]);
 
   if (!isOpen) return null;
 
@@ -1171,20 +1231,40 @@ export function PrintReportModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 backdrop-blur-sm px-2 pt-4 pb-6 overflow-y-auto">
-      <div className="bg-surface rounded-2xl shadow-2xl w-full border border-border-subtle flex flex-col" style={{ maxWidth: '330mm' }}>
+      <div
+        className="bg-surface rounded-2xl shadow-2xl w-full border border-border-subtle flex flex-col"
+        style={{ maxWidth: paperSize === 'A3' ? '440mm' : '330mm' }}
+      >
         {/* Modal toolbar */}
-        <div className="flex items-center justify-between px-5 py-3 border-b border-border-subtle bg-bg-subtle rounded-t-2xl">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 border-b border-border-subtle bg-bg-subtle rounded-t-2xl">
           <span className="text-sm font-bold text-text-primary flex items-center gap-2">
             <Printer className="w-4 h-4 text-slate-500" />
             Pré-visualização do Relatório
           </span>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             {isKitsAnalysis && loadingKits && (
               <span className="flex items-center gap-1.5 text-xs text-slate-500">
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 Carregando kits...
               </span>
             )}
+            <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-lg p-0.5 text-xs">
+              <span className="px-2 text-slate-500 font-medium">Papel:</span>
+              {(['A4', 'A3'] as const).map((sz) => (
+                <button
+                  key={sz}
+                  type="button"
+                  onClick={() => setPaperSize(sz)}
+                  className={`px-2.5 py-1 rounded-md font-semibold transition-colors ${
+                    paperSize === sz
+                      ? 'bg-slate-800 text-white'
+                      : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  {sz} Paisagem
+                </button>
+              ))}
+            </div>
             <button
               onClick={handlePrint}
               disabled={!isReady || printing || (isKitsAnalysis && loadingKits)}
@@ -1214,13 +1294,19 @@ export function PrintReportModal({
               <span className="text-sm">Carregando dados do relatório...</span>
             </div>
           ) : (
-            /* The A4 landscape white paper */
+            /* The landscape white paper (A4 or A3) */
             <div
               className="bg-white mx-auto shadow-md rounded"
-              style={{ maxWidth: '297mm', minHeight: '210mm' }}
+              style={{
+                maxWidth: paperSize === 'A3' ? '420mm' : '297mm',
+                minHeight: paperSize === 'A3' ? '297mm' : '210mm',
+              }}
             >
               {/* This div is what gets cloned to print root */}
-              <div ref={printContentRef} className="print-report-scroll">
+              <div
+                ref={printContentRef}
+                className={`print-report-scroll ${paperSize === 'A3' ? 'report-paper-a3' : 'report-paper-a4'}`}
+              >
                 <ReportHeader
                   company={company!}
                   analise={analise!}
